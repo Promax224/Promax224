@@ -1395,19 +1395,65 @@ function showConnectionError(msg) {
 // Read the one record by its ID; fall back to the older clients/<ID> path.
 function readClientForPortal(clientId) {
     var base = 'workshops/' + workshopUid + '/';
+    var id = String(clientId || '').trim();
+    var idUpper = id.toUpperCase();
     function isDenied(e) { return !!(e && (e.code === 'PERMISSION_DENIED' || /permission/i.test(String(e.message || '')))); }
+    function asClient(v) { return (v && typeof v === 'object') ? v : null; }
     var deniedById = false;
-    return fbDb.ref(base + 'clientsById/' + clientId).once('value').then(function(s) {
-        var c = s.val();
-        return (c && typeof c === 'object') ? c : null;
+    // Try clientsById with original and uppercase keys (IDs are often stored uppercased)
+    return fbDb.ref(base + 'clientsById/' + id).once('value').then(function(s) {
+        return asClient(s.val());
     }, function(e) {
         if (!isDenied(e)) throw e;
         deniedById = true;
-        console.warn('[Portal] clientsById is not readable with this link; trying clients/<ID>');
+        console.warn('[Portal] clientsById not readable; will try fallbacks');
         return null;
     }).then(function(found) {
         if (found) return found;
-        return fbDb.ref(base + 'clients/' + clientId).once('value').then(function(s) { return s.val(); }, function(e) {
+        if (idUpper !== id) {
+            return fbDb.ref(base + 'clientsById/' + idUpper).once('value').then(function(s) {
+                return asClient(s.val());
+            }, function(e) {
+                if (!isDenied(e)) throw e;
+                deniedById = true;
+                return null;
+            });
+        }
+        return null;
+    }).then(function(found) {
+        if (found) return found;
+        // Fallback: clients/$id (object keyed by id)
+        return fbDb.ref(base + 'clients/' + id).once('value').then(function(s) {
+            return asClient(s.val());
+        }, function(e) {
+            if (isDenied(e) && deniedById) {
+                var err = new Error('PORTAL_RULES_BLOCKED'); err.code = 'PORTAL_RULES_BLOCKED'; throw err;
+            }
+            if (isDenied(e)) return null;
+            throw e;
+        });
+    }).then(function(found) {
+        if (found) return found;
+        if (idUpper !== id) {
+            return fbDb.ref(base + 'clients/' + idUpper).once('value').then(function(s) {
+                return asClient(s.val());
+            }, function(e) {
+                if (isDenied(e)) return null;
+                throw e;
+            });
+        }
+        return null;
+    }).then(function(found) {
+        if (found) return found;
+        // Last resort for legacy array-shaped clients node
+        return fbDb.ref(base + 'clients').once('value').then(function(s) {
+            var list = normalizeFirebaseList(s.val());
+            for (var i = 0; i < list.length; i++) {
+                var c = list[i];
+                if (c && c.id && String(c.id).toUpperCase() === idUpper) return c;
+            }
+            return null;
+        }, function(e) {
             if (isDenied(e) && deniedById) {
                 var err = new Error('PORTAL_RULES_BLOCKED'); err.code = 'PORTAL_RULES_BLOCKED'; throw err;
             }
@@ -1430,7 +1476,8 @@ function lookupClient(prefilledId) {
     if (portalMode === 'code') {
         var sessionUid = fbAuth && fbAuth.currentUser && fbAuth.currentUser.uid;
         var notFoundMsg = 'No repair found with ID: ' + clientId + '. Please check the ID on your receipt.';
-        if (!sessionUid || !/^[A-Za-z0-9]{3,32}$/.test(clientId)) {
+        // Allow common ID formats (letters, numbers, hyphen). Still require 3+ chars.
+        if (!sessionUid || !/^[A-Za-z0-9_-]{3,32}$/.test(clientId)) {
             document.getElementById('loadingState').style.display = 'none';
             document.getElementById('lookupForm').style.display = 'block';
             showError(notFoundMsg); return;
@@ -1457,7 +1504,7 @@ function lookupClient(prefilledId) {
                 var denied = err && err.code === 'PERMISSION_DENIED';
                 if (err && err.code === 'PORTAL_RULES_BLOCKED') {
                     document.getElementById('lookupForm').style.display = 'block';
-                    showError('The workshop has not finished setting up client lookup for this portal. Please contact the workshop.');
+                    showError('Portal cannot read repairs from the cloud yet. Ask the workshop to open Portal → Portal Connection Check, fix Firebase rules for clientsById, then Sync Now.');
                     return;
                 }
                 if (denied && lookupStage === 'claim') {
@@ -1465,31 +1512,43 @@ function lookupClient(prefilledId) {
                     return;
                 }
                 document.getElementById('lookupForm').style.display = 'block';
-                if (denied) showError('This client is not visible from this portal link. Scan a fresh QR.');
-                else showError('Could not fetch data. Please check your internet and try again.');
+                if (denied) showError('This client is not visible from this portal link. Ask the workshop to Sync Now and scan a fresh QR if needed.');
+                else showError('Could not fetch data. Check your internet, wait a moment, and try again. If it keeps failing, ask the workshop to Sync Now.');
             });
         return;
     }
 
-    fbDb.ref('workshops/' + workshopUid + '/clients').once('value')
+    // Prefer clientsById (fast, same path as new portal links), then fall back to full clients list
+    readClientForPortal(clientId)
         .then(function(snapshot) {
-            var allClients = normalizeFirebaseList(snapshot.val());
-            allClients.forEach(function(c) { if (c) delete c.faceDescriptor; });
-            var client = findClientById(allClients, clientId);
+            var client = snapshot && snapshot.val && snapshot.val();
             document.getElementById('loadingState').style.display = 'none';
-            if (!client) {
-                document.getElementById('lookupForm').style.display = 'block';
-                showError('No repair found with ID: ' + clientId + '. Please check the ID on your receipt.');
+            if (client && typeof client === 'object') {
+                delete client.faceDescriptor;
+                client.id = client.id || clientId;
+                showResults(client);
                 return;
             }
-            showResults(client);
+            return fbDb.ref('workshops/' + workshopUid + '/clients').once('value').then(function(snap2) {
+                var allClients = normalizeFirebaseList(snap2.val());
+                allClients.forEach(function(c) { if (c) delete c.faceDescriptor; });
+                var found = findClientById(allClients, clientId);
+                if (!found) {
+                    document.getElementById('lookupForm').style.display = 'block';
+                    showError('No repair found with ID: ' + clientId + '. Please check the ID on your receipt.');
+                    return;
+                }
+                showResults(found);
+            });
         })
         .catch(function(err) {
             console.error('Lookup error:', err);
             document.getElementById('loadingState').style.display = 'none';
             document.getElementById('lookupForm').style.display = 'block';
             var msg = 'Could not fetch data. Please check your internet and try again.';
-            if (err && (err.code === 'PERMISSION_DENIED' || err.message && err.message.indexOf('permission') >= 0)) {
+            if (err && err.code === 'PORTAL_RULES_BLOCKED') {
+                msg = 'Portal cannot read repairs yet. Ask the workshop to run Portal Connection Check and Sync Now.';
+            } else if (err && (err.code === 'PERMISSION_DENIED' || (err.message && err.message.indexOf('permission') >= 0))) {
                 msg = 'Access denied. The portal link may be outdated — please ask the workshop for a new QR code or link.';
             }
             showError(msg);
