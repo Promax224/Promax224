@@ -1391,6 +1391,34 @@ function showConnectionError(msg) {
     document.getElementById('connectionErrorMsg').textContent = msg;
 }
 
+// The workshop app publishes every repair under clientsById/<ID> (and as a numbered list under clients).
+// Read the one record by its ID; fall back to the older clients/<ID> path.
+function readClientForPortal(clientId) {
+    var base = 'workshops/' + workshopUid + '/';
+    function isDenied(e) { return !!(e && (e.code === 'PERMISSION_DENIED' || /permission/i.test(String(e.message || '')))); }
+    var deniedById = false;
+    return fbDb.ref(base + 'clientsById/' + clientId).once('value').then(function(s) {
+        var c = s.val();
+        return (c && typeof c === 'object') ? c : null;
+    }, function(e) {
+        if (!isDenied(e)) throw e;
+        deniedById = true;
+        console.warn('[Portal] clientsById is not readable with this link; trying clients/<ID>');
+        return null;
+    }).then(function(found) {
+        if (found) return found;
+        return fbDb.ref(base + 'clients/' + clientId).once('value').then(function(s) { return s.val(); }, function(e) {
+            if (isDenied(e) && deniedById) {
+                var err = new Error('PORTAL_RULES_BLOCKED'); err.code = 'PORTAL_RULES_BLOCKED'; throw err;
+            }
+            if (isDenied(e)) return null;
+            throw e;
+        });
+    }).then(function(c) {
+        // The caller reads the result with snapshot.val(), so hand it back in that shape.
+        return { val: function() { return c; } };
+    });
+}
 function lookupClient(prefilledId) {
     var input = document.getElementById('clientIdInput');
     var clientId = (prefilledId || input.value).trim().toUpperCase();
@@ -1409,7 +1437,7 @@ function lookupClient(prefilledId) {
         }
         var lookupStage = 'claim';
         fbDb.ref('workshops/' + workshopUid + '/portalSessions/' + sessionUid + '/clientId').set(clientId)
-            .then(function() { lookupStage = 'read'; return fbDb.ref('workshops/' + workshopUid + '/clients/' + clientId).once('value'); })
+            .then(function() { lookupStage = 'read'; return readClientForPortal(clientId); })
             .then(function(snapshot) {
                 var client = snapshot.val();
                 document.getElementById('loadingState').style.display = 'none';
@@ -1427,6 +1455,11 @@ function lookupClient(prefilledId) {
                 console.error('Lookup error (' + lookupStage + '):', err);
                 document.getElementById('loadingState').style.display = 'none';
                 var denied = err && err.code === 'PERMISSION_DENIED';
+                if (err && err.code === 'PORTAL_RULES_BLOCKED') {
+                    document.getElementById('lookupForm').style.display = 'block';
+                    showError('The workshop has not finished setting up client lookup for this portal. Please contact the workshop.');
+                    return;
+                }
                 if (denied && lookupStage === 'claim') {
                     showConnectionError('This QR code is invalid or has been revoked. Ask the workshop for a fresh one.');
                     return;
@@ -2273,5 +2306,641 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 </script>
 
+
+<!-- PORTAL: announcements, promotions and shop (order requests) -->
+<style>
+/* ---------- Client portal ---------- */
+body .pp-ann { display: flex; gap: 12px; background: #ebf4ff; border: 1px solid #c3dafe; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; text-align: left; }
+body .pp-ann.pinned { background: #fffbeb; border-color: #f6e05e; }
+body .pp-ann-ico { color: #5a67d8; font-size: 18px; padding-top: 2px; }
+body .pp-ann.pinned .pp-ann-ico { color: #d69e2e; }
+body .pp-ann-title { font-weight: 700; color: #2d3748; }
+body .pp-ann-body { color: #4a5568; font-size: 14px; margin-top: 3px; word-break: break-word; }
+body .pp-ann-date { color: #a0aec0; font-size: 11px; margin-top: 4px; }
+body .pp-promo { background: linear-gradient(135deg, #f6ad55 0%, #ed64a6 100%); color: #fff; border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; text-align: left; box-shadow: 0 6px 18px rgba(237,100,166,0.25); }
+body .pp-promo-badge { display: inline-block; background: rgba(255,255,255,0.28); border-radius: 999px; padding: 2px 11px; font-size: 12px; font-weight: 800; letter-spacing: 0.4px; }
+body .pp-promo-title { font-size: 17px; font-weight: 800; margin-top: 6px; }
+body .pp-promo-desc { font-size: 13px; opacity: 0.95; margin-top: 2px; word-break: break-word; }
+body .pp-promo-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; }
+body .pp-code { background: #fff; color: #b83280; border: 2px dashed #b83280; border-radius: 10px; padding: 5px 12px; font-weight: 800; letter-spacing: 1px; cursor: pointer; font-size: 13px; }
+body .pp-btn { width: 100%; padding: 14px; border: none; border-radius: 14px; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 10px; }
+body .pp-shop-btn { background: linear-gradient(135deg, #48bb78 0%, #2f855a 100%); color: #fff; box-shadow: 0 4px 15px rgba(72,187,120,0.4); }
+body .pp-primary { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: #fff; }
+body .pp-primary[disabled] { opacity: 0.6; cursor: default; }
+body .pp-link { background: none; border: none; color: #5a67d8; font-weight: 700; cursor: pointer; padding: 12px 0 0; width: 100%; font-size: 14px; }
+#ppShop { padding: 18px 18px 24px; text-align: left; color: #2d3748; }
+#ppShop h3 { margin: 0; font-size: 20px; }
+#ppShop .pp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+#ppShop .pp-back { background: #edf2f7; border: none; border-radius: 10px; padding: 8px 12px; font-weight: 700; cursor: pointer; color: #4a5568; }
+#ppShop .pp-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+@media (min-width: 560px) { #ppShop .pp-grid { grid-template-columns: repeat(3, 1fr); } }
+#ppShop .pp-prod { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+#ppShop .pp-prod-img { width: 100%; aspect-ratio: 1 / 1; border-radius: 10px; overflow: hidden; background: #edf2f7; display: flex; align-items: center; justify-content: center; color: #a0aec0; font-size: 28px; }
+#ppShop .pp-prod-img img { width: 100%; height: 100%; object-fit: cover; }
+#ppShop .pp-prod-name { font-weight: 700; font-size: 14px; word-break: break-word; }
+#ppShop .pp-prod-desc { font-size: 12px; color: #718096; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#ppShop .pp-prod-price { font-weight: 800; color: #2f855a; }
+#ppShop .pp-low { font-size: 11px; color: #c05621; font-weight: 700; }
+#ppShop .pp-add { margin-top: auto; background: #667eea; color: #fff; border: none; border-radius: 10px; padding: 8px; font-weight: 700; cursor: pointer; }
+#ppShop .pp-qty { margin-top: auto; display: flex; align-items: center; justify-content: space-between; background: #edf2f7; border-radius: 10px; padding: 3px; }
+#ppShop .pp-qty button { width: 32px; height: 32px; border: none; border-radius: 8px; background: #fff; font-size: 18px; font-weight: 700; cursor: pointer; color: #4a5568; }
+#ppShop .pp-qty span { font-weight: 800; min-width: 24px; text-align: center; }
+#ppShop .pp-cartbar { position: sticky; bottom: 0; margin-top: 16px; background: #2d3748; color: #fff; border-radius: 14px; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+#ppShop .pp-cartbar button { background: #48bb78; color: #fff; border: none; border-radius: 10px; padding: 9px 14px; font-weight: 800; cursor: pointer; }
+#ppShop .pp-line { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #edf2f7; }
+#ppShop .pp-line-main { flex: 1; min-width: 0; }
+#ppShop .pp-line-main div:first-child { font-weight: 700; word-break: break-word; }
+#ppShop .pp-line-main div:last-child { font-size: 12px; color: #718096; }
+#ppShop .pp-line .pp-qty { margin-top: 0; width: 110px; }
+#ppShop .pp-sum { padding: 12px 0; font-size: 14px; }
+#ppShop .pp-sum div { display: flex; justify-content: space-between; padding: 3px 0; }
+#ppShop .pp-sum .total { font-weight: 800; font-size: 17px; border-top: 1px solid #e2e8f0; margin-top: 6px; padding-top: 8px; }
+#ppShop .pp-field { margin-top: 12px; }
+#ppShop .pp-field label { display: block; font-weight: 700; font-size: 13px; margin-bottom: 5px; color: #4a5568; }
+#ppShop .pp-field input, #ppShop .pp-field textarea { width: 100%; padding: 12px; border: 2px solid #e2e8f0; border-radius: 12px; font-size: 15px; font-family: inherit; box-sizing: border-box; background: #fff; color: #2d3748; }
+#ppShop .pp-promo-row { display: flex; gap: 8px; }
+#ppShop .pp-promo-row button { background: #ed64a6; color: #fff; border: none; border-radius: 12px; padding: 0 16px; font-weight: 800; cursor: pointer; }
+#ppShop .pp-msg { margin-top: 8px; font-size: 13px; font-weight: 600; }
+#ppShop .pp-msg.ok { color: #2f855a; }
+#ppShop .pp-msg.bad, #ppShop .pp-err { color: #c53030; }
+#ppShop .pp-err { display: none; margin-top: 12px; font-weight: 600; font-size: 14px; background: #fff5f5; border: 1px solid #feb2b2; border-radius: 10px; padding: 10px 12px; }
+#ppShop .pp-empty { text-align: center; color: #718096; padding: 30px 10px; }
+#ppShop .pp-done { text-align: center; padding: 20px 6px; }
+#ppShop .pp-done i { font-size: 54px; color: #48bb78; }
+#ppShop .pp-ref { display: inline-block; font-size: 24px; font-weight: 800; letter-spacing: 2px; background: #edf2f7; border-radius: 12px; padding: 8px 18px; margin: 10px 0; }
+#ppShop .pp-myorder { border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px; margin-bottom: 10px; background: #fff; }
+#ppShop .pp-st { display: inline-block; font-size: 12px; font-weight: 800; padding: 2px 10px; border-radius: 999px; background: #e2e8f0; color: #4a5568; }
+#ppShop .pp-st.pending { background: #feebc8; color: #7b341e; }
+#ppShop .pp-st.confirmed { background: #bee3f8; color: #2a4365; }
+#ppShop .pp-st.ready, #ppShop .pp-st.completed { background: #c6f6d5; color: #22543d; }
+#ppShop .pp-st.declined, #ppShop .pp-st.cancelled { background: #fed7d7; color: #742a2a; }
+</style>
+<script>
+
+(function() {
+    'use strict';
+    var IS_PORTAL = new URLSearchParams(window.location.search).get('portal') === 'true';
+    var KINDS = ['announcements', 'promotions', 'products'];
+
+    function $(id) { return document.getElementById(id); }
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+    function rid(n) {
+        var a = 'abcdefghijkmnpqrstuvwxyz23456789', out = '', b = new Uint8Array(n);
+        (window.crypto || window.msCrypto).getRandomValues(b);
+        for (var i = 0; i < n; i++) out += a.charAt(b[i] % a.length);
+        return out;
+    }
+    function todayStr() {
+        var d = new Date();
+        return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+    }
+    function inRange(p) {
+        var t = todayStr();
+        if (p.startsAt && t < p.startsAt) return false;
+        if (p.endsAt && t > p.endsAt) return false;
+        return true;
+    }
+    function fmtDate(s) {
+        try { return new Date(s + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); }
+        catch (e) { return s; }
+    }
+    function promoDiscount(p, subtotal) {
+        if (!p || p.type === 'none' || !Number(p.value)) return 0;
+        var d = p.type === 'percent' ? subtotal * Math.min(100, Number(p.value)) / 100 : Number(p.value);
+        d = Math.min(subtotal, Math.max(0, d));
+        return Math.round(d * 100) / 100;
+    }
+    function okImg(s) { return typeof s === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(s); }
+    function wt(promise, ms) {
+        return new Promise(function(resolve, reject) {
+            var t = setTimeout(function() { var e = new Error('timeout'); e.code = 'pu-timeout'; reject(e); }, ms);
+            promise.then(function(v) { clearTimeout(t); resolve(v); }, function(e) { clearTimeout(t); reject(e); });
+        });
+    }
+    function isPerm(e) { return /permission/i.test(((e && e.code) || '') + ' ' + ((e && e.message) || '')); }
+    function A(x) { return Array.isArray(x) ? x : (x && typeof x === 'object' ? Object.keys(x).map(function(k) { return x[k]; }) : []); }
+    function toList(obj) {
+        return Object.keys(obj || {}).map(function(k) { return Object.assign({ id: k }, obj[k]); });
+    }
+    function findPromoIn(list, code) {
+        code = String(code || '').trim().toUpperCase();
+        if (!code) return null;
+        for (var i = 0; i < list.length; i++) {
+            var p = list[i];
+            if (p && p.code && String(p.code).toUpperCase() === code && p.active !== false && inRange(p)) return p;
+        }
+        return null;
+    }
+    function statusLabel(s) {
+        return { pending: 'Waiting for confirmation', confirmed: 'Confirmed', ready: 'Ready for pickup',
+                 completed: 'Completed', declined: 'Declined', cancelled: 'Cancelled' }[s] || s;
+    }
+
+    /* =====================================================================
+       CLIENT PORTAL SIDE
+       ===================================================================== */
+    function initPortal() {
+        var lookup = $('lookupForm'), card = $('portalCard');
+        if (!lookup || !card) return;
+        var P = { uid: null, info: {}, ann: [], promos: [], products: null, cart: {}, promoCode: '', promoMsg: null, view: 'catalog',
+                  busy: false, pending: null, lastSent: 0, myOrders: null };
+
+        lookup.insertAdjacentHTML('afterbegin', '<div id="ppExtras"></div>');
+        var sb = $('submitBtn');
+        if (sb) sb.insertAdjacentHTML('afterend',
+            '<button type="button" id="ppShopBtn" class="pp-btn pp-shop-btn" style="display:none;"><i class="fas fa-store"></i> Visit our shop</button>' +
+            '<button type="button" id="ppOrdersBtn" class="pp-link" style="display:none;"><i class="fas fa-receipt"></i> My shop orders</button>');
+        card.insertAdjacentHTML('beforeend', '<div id="ppShop" style="display:none;"></div>');
+        var view = $('ppShop');
+
+        function cur() { return P.info.currency || window.__portalCurrency || ''; }
+        function money(n) { return cur() + ' ' + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString(); }
+        function getMy() { try { return JSON.parse(localStorage.getItem('repairProPortalMyOrders') || '[]'); } catch (e) { return []; } }
+        function setMy(l) { try { localStorage.setItem('repairProPortalMyOrders', JSON.stringify(l.slice(0, 20))); } catch (e) {} }
+        function getCust() { try { return JSON.parse(localStorage.getItem('repairProPortalCustomer') || '{}'); } catch (e) { return {}; } }
+        function top() { try { window.scrollTo(0, 0); } catch (e) {} }
+
+        /* ----- announcements + promotions on the lookup screen ----- */
+        function liveAnn() {
+            var t = todayStr();
+            return P.ann.filter(function(a) { return a && a.title && !a.hidden && !(a.endsAt && t > a.endsAt); })
+                .sort(function(a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')); })
+                .slice(0, 5);
+        }
+        function livePromos() {
+            return P.promos.filter(function(p) { return p && p.title && p.active !== false && inRange(p); }).slice(0, 6);
+        }
+        function renderExtras() {
+            var h = '';
+            liveAnn().forEach(function(a) {
+                h += '<div class="pp-ann' + (a.pinned ? ' pinned' : '') + '"><div class="pp-ann-ico"><i class="fas ' + (a.pinned ? 'fa-thumbtack' : 'fa-bullhorn') + '"></i></div><div>' +
+                    '<div class="pp-ann-title">' + esc(a.title) + '</div>' +
+                    (a.body ? '<div class="pp-ann-body">' + esc(a.body).replace(/\n/g, '<br>') + '</div>' : '') +
+                    (a.createdAt ? '<div class="pp-ann-date">' + esc(fmtDate(String(a.createdAt).slice(0, 10))) + '</div>' : '') + '</div></div>';
+            });
+            livePromos().forEach(function(p) {
+                var badge = p.type === 'percent' ? esc(p.value) + '% OFF' : p.type === 'fixed' ? esc(money(p.value)) + ' OFF' : 'SPECIAL OFFER';
+                h += '<div class="pp-promo"><span class="pp-promo-badge">' + badge + '</span><div class="pp-promo-title">' + esc(p.title) + '</div>' +
+                    (p.description ? '<div class="pp-promo-desc">' + esc(p.description) + '</div>' : '') +
+                    '<div class="pp-promo-foot">' +
+                    (p.code && p.type !== 'none' ? '<button type="button" class="pp-code" data-code="' + esc(p.code) + '">' + esc(p.code) + ' <i class="fas fa-copy"></i></button>' +
+                        (P.info.shopEnabled ? '<span>Use this code in the shop</span>' : '<span>Show this code at the workshop</span>') : '') +
+                    (p.endsAt ? '<span>Valid until ' + esc(fmtDate(p.endsAt)) + '</span>' : '') + '</div></div>';
+            });
+            $('ppExtras').innerHTML = h;
+            $('ppShopBtn').style.display = P.info.shopEnabled ? '' : 'none';
+            $('ppOrdersBtn').style.display = getMy().length ? '' : 'none';
+        }
+        $('ppExtras').addEventListener('click', function(e) {
+            var b = e.target.closest('.pp-code'); if (!b) return;
+            var code = b.getAttribute('data-code');
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(function() { b.innerHTML = 'Copied!'; setTimeout(function() { b.innerHTML = esc(code) + ' <i class="fas fa-copy"></i>'; }, 1500); }, function() {});
+        });
+
+        function load(uid) {
+            if (P.uid === uid) return;
+            P.uid = uid;
+            var db = fbDb, b = 'workshops/' + uid + '/portalContent/';
+            function g(k) { return wt(db.ref(b + k).once('value'), 12000).then(function(s) { return s.val(); }).catch(function() { return null; }); }
+            Promise.all([g('info'), g('announcements'), g('promotions')]).then(function(r) {
+                P.info = r[0] || {}; P.ann = toList(r[1]); P.promos = toList(r[2]);
+                renderExtras();
+            });
+        }
+        // Load the extras as soon as the portal has connected and read the workshop settings.
+        if (typeof window.applyPortalWorkshopSettings === 'function') {
+            var orig = window.applyPortalWorkshopSettings;
+            window.applyPortalWorkshopSettings = function(ws) {
+                try { load(workshopUid); } catch (e) { console.warn('[Portal] extras', e); }
+                return orig.apply(this, arguments);
+            };
+        }
+
+        /* ----- shop ----- */
+        function setView(v) { P.view = v; render(); top(); }
+        function openShop() {
+            P.fromShop = true;
+            $('lookupForm').style.display = 'none';
+            var r = $('resultsSection'); if (r) r.style.display = 'none';
+            view.style.display = 'block';
+            if (P.products === null) {
+                view.innerHTML = '<div class="pp-empty"><i class="fas fa-spinner fa-spin"></i> Loading the shop...</div>';
+                wt(fbDb.ref('workshops/' + P.uid + '/portalContent/products').once('value'), 15000).then(function(s) {
+                    P.products = toList(s.val()).filter(function(p) { return p && p.name && p.active !== false; })
+                        .sort(function(a, b) { return String(a.name).localeCompare(String(b.name)); });
+                    setView('catalog');
+                }).catch(function() {
+                    view.innerHTML = '<div class="pp-empty">Could not load the shop. Check your connection and try again.<br><br><button class="pp-back" id="ppRetry">Back</button></div>';
+                    var rb = $('ppRetry'); if (rb) rb.onclick = closeShop;
+                });
+            } else setView('catalog');
+        }
+        function closeShop() {
+            view.style.display = 'none';
+            $('lookupForm').style.display = 'block';
+            renderExtras(); top();
+        }
+        function prodById(id) { for (var i = 0; i < (P.products || []).length; i++) if (P.products[i].id === id) return P.products[i]; return null; }
+        function maxQty(p) { var s = p.stock == null ? 10 : Number(p.stock); return Math.max(0, Math.min(10, s)); }
+        function cartLines() {
+            var out = [];
+            Object.keys(P.cart).forEach(function(id) {
+                var p = prodById(id), q = P.cart[id];
+                if (p && q > 0) out.push({ pid: id, name: p.name, price: Number(p.price), qty: Math.min(q, maxQty(p)) });
+            });
+            return out.filter(function(l) { return l.qty > 0; });
+        }
+        function cartCount() { return cartLines().reduce(function(s, l) { return s + l.qty; }, 0); }
+        function totals() {
+            var sub = 0;
+            cartLines().forEach(function(l) { sub += l.price * l.qty; });
+            var promo = P.promoCode ? findPromoIn(P.promos, P.promoCode) : null;
+            var disc = promo && promo.type !== 'none' ? promoDiscount(promo, sub) : 0;
+            return { sub: sub, disc: disc, total: Math.round((sub - disc) * 100) / 100, promo: promo };
+        }
+        function qtyCtl(id, q) {
+            return '<div class="pp-qty"><button type="button" data-act="dec" data-id="' + esc(id) + '">&minus;</button><span>' + q + '</span><button type="button" data-act="inc" data-id="' + esc(id) + '">+</button></div>';
+        }
+        function stash() {
+            if (P.view === 'cart' && $('ppName')) {
+                P.draft = { name: $('ppName').value, phone: $('ppPhone').value, cid: $('ppCid').value, note: $('ppNote').value, promo: $('ppPromoIn') ? $('ppPromoIn').value : '' };
+            }
+        }
+        function render() {
+            stash();
+            if (P.view === 'catalog') renderCatalog();
+            else if (P.view === 'cart') renderCart();
+            else if (P.view === 'done') renderDone();
+            else if (P.view === 'orders') renderOrders();
+        }
+        function head(title, right) {
+            var back = (P.view === 'catalog' || (P.view === 'orders' && !P.fromShop)) ? 'close' : 'catalog';
+            return '<div class="pp-head"><button type="button" class="pp-back" data-act="' + back + '"><i class="fas fa-arrow-left"></i> Back</button><h3>' + esc(title) + '</h3>' + (right || '<span style="width:64px"></span>') + '</div>';
+        }
+        function renderCatalog() {
+            var list = (P.products || []).filter(function(p) { return p.stock == null || Number(p.stock) > 0; });
+            var h = head('Shop', '<button type="button" class="pp-back" data-act="orders"><i class="fas fa-receipt"></i></button>');
+            if (!list.length) h += '<div class="pp-empty"><i class="fas fa-box-open" style="font-size:34px;"></i><p>No items are available right now.</p></div>';
+            else {
+                h += '<div class="pp-grid">' + list.map(function(p) {
+                    var q = P.cart[p.id] || 0, left = p.stock == null ? null : Number(p.stock);
+                    return '<div class="pp-prod"><div class="pp-prod-img">' + (okImg(p.photo) ? '<img src="' + esc(p.photo) + '" alt="">' : '<i class="fas fa-box"></i>') + '</div>' +
+                        '<div class="pp-prod-name">' + esc(p.name) + '</div>' + (p.description ? '<div class="pp-prod-desc">' + esc(p.description) + '</div>' : '') +
+                        '<div class="pp-prod-price">' + esc(money(p.price)) + '</div>' + (left != null && left <= 5 ? '<div class="pp-low">Only ' + left + ' left</div>' : '') +
+                        (q ? qtyCtl(p.id, q) : '<button type="button" class="pp-add" data-act="add" data-id="' + esc(p.id) + '">Add</button>') + '</div>';
+                }).join('') + '</div>';
+            }
+            var n = cartCount();
+            if (n) h += '<div class="pp-cartbar"><div><strong>' + n + '</strong> item' + (n === 1 ? '' : 's') + ' &middot; ' + esc(money(totals().sub)) + '</div><button type="button" data-act="cart">Review order</button></div>';
+            view.innerHTML = h;
+        }
+        function renderCart() {
+            var lines = cartLines(), t = totals(), c = Object.assign({}, getCust(), P.draft || {});
+            var h = head('Your order');
+            if (!lines.length) { h += '<div class="pp-empty">Your cart is empty.</div>'; view.innerHTML = h; return; }
+            h += lines.map(function(l) {
+                return '<div class="pp-line"><div class="pp-line-main"><div>' + esc(l.name) + '</div><div>' + esc(money(l.price)) + ' each</div></div>' + qtyCtl(l.pid, l.qty) + '</div>';
+            }).join('');
+            h += '<div class="pp-field"><label>Promo code (optional)</label><div class="pp-promo-row"><input type="text" id="ppPromoIn" maxlength="20" placeholder="Enter code" value="' + esc(c.promo != null && c.promo !== '' ? c.promo : P.promoCode) + '" style="text-transform:uppercase;"><button type="button" data-act="promo">Apply</button></div>' +
+                (P.promoMsg ? '<div class="pp-msg ' + (P.promoMsg.ok ? 'ok' : 'bad') + '">' + esc(P.promoMsg.text) + '</div>' : '') + '</div>';
+            h += '<div class="pp-sum"><div><span>Subtotal</span><span>' + esc(money(t.sub)) + '</span></div>' +
+                (t.disc ? '<div><span>Discount (' + esc(P.promoCode) + ')</span><span>-' + esc(money(t.disc)) + '</span></div>' : '') +
+                '<div class="total"><span>Total</span><span>' + esc(money(t.total)) + '</span></div></div>';
+            h += '<div class="pp-field"><label>Your name</label><input type="text" id="ppName" maxlength="60" autocomplete="name" value="' + esc(c.name || '') + '"></div>' +
+                '<div class="pp-field"><label>Phone number</label><input type="tel" id="ppPhone" maxlength="20" autocomplete="tel" value="' + esc(c.phone || '') + '"></div>' +
+                '<div class="pp-field"><label>Client ID (optional)</label><input type="text" id="ppCid" maxlength="7" placeholder="If you have a repair with us" value="' + esc(c.cid || '') + '"></div>' +
+                '<div class="pp-field"><label>Note (optional)</label><textarea id="ppNote" rows="2" maxlength="300" placeholder="Anything the workshop should know">' + esc(c.note || '') + '</textarea></div>' +
+                '<div class="pp-err" id="ppErr"></div>' +
+                '<button type="button" class="pp-btn pp-primary" id="ppSend" data-act="send"><i class="fas fa-paper-plane"></i> Send order request</button>' +
+                '<p style="font-size:12px;color:#718096;text-align:center;margin:10px 0 0;">This is a request. The workshop will review it and confirm. You can follow its status under My orders.</p>';
+            view.innerHTML = h;
+        }
+        function renderDone() {
+            var ref = P.lastRef || '';
+            view.innerHTML = '<div class="pp-done"><i class="fas fa-check-circle"></i><h3 style="margin-top:12px;">Request sent</h3>' +
+                '<div class="pp-ref">' + esc(ref) + '</div><p style="color:#4a5568;">The workshop will review your request and confirm it. Keep this reference and check the status under My orders.</p>' +
+                '<button type="button" class="pp-btn pp-primary" data-act="orders">See my orders</button><button type="button" class="pp-link" data-act="close">Back to the portal</button></div>';
+        }
+        function renderOrders() {
+            var list = getMy();
+            var h = head('My orders');
+            if (!list.length) { h += '<div class="pp-empty">You have not sent any order requests from this device.</div>'; view.innerHTML = h; return; }
+            h += '<div id="ppOrdersBox"><div class="pp-empty"><i class="fas fa-spinner fa-spin"></i> Checking status...</div></div>';
+            view.innerHTML = h;
+            var db = fbDb;
+            Promise.all(list.map(function(o) {
+                return wt(db.ref('workshops/' + P.uid + '/portalOrders/' + o.id).once('value'), 12000).then(function(s) { return s.val(); }).catch(function() { return undefined; });
+            })).then(function(res) {
+                var box = $('ppOrdersBox'); if (!box || P.view !== 'orders') return;
+                box.innerHTML = list.map(function(o, i) {
+                    var d = res[i];
+                    if (d === undefined) return '<div class="pp-myorder"><strong>Order ' + esc(o.ref) + '</strong><div style="color:#718096;font-size:13px;">Could not check the status right now.</div></div>';
+                    if (d === null) return '<div class="pp-myorder"><strong>Order ' + esc(o.ref) + '</strong><div style="color:#718096;font-size:13px;">The workshop has removed this order from its list.</div></div>';
+                    var items = A(d.items).map(function(it) { return esc(it.qty) + ' x ' + esc(it.name); }).join(', ');
+                    return '<div class="pp-myorder"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;"><strong>Order ' + esc(d.ref || o.ref) + '</strong><span class="pp-st ' + esc(d.status) + '">' + esc(statusLabel(d.status)) + '</span></div>' +
+                        '<div style="font-size:13px;color:#4a5568;margin-top:6px;">' + items + '</div>' +
+                        '<div style="font-weight:800;margin-top:4px;">' + esc((d.currency ? d.currency + ' ' : '') + Number(d.total || 0).toLocaleString()) + '</div>' +
+                        (d.statusNote ? '<div style="margin-top:6px;font-size:13px;background:#ebf8ff;border-radius:10px;padding:8px 10px;">Message from the workshop: ' + esc(d.statusNote) + '</div>' : '') + '</div>';
+                }).join('');
+            });
+        }
+
+        function applyPromo() {
+            stash();
+            var v = ($('ppPromoIn').value || '').trim().toUpperCase();
+            if (!v) { P.promoCode = ''; P.promoMsg = null; renderCart(); return; }
+            var p = findPromoIn(P.promos, v);
+            if (p && p.type !== 'none') { P.promoCode = v; P.promoMsg = { ok: true, text: 'Code applied: ' + (p.type === 'percent' ? p.value + '% off' : money(p.value) + ' off') }; }
+            else { P.promoCode = ''; P.promoMsg = { ok: false, text: 'This code is not valid right now.' }; }
+            P.pending = null; renderCart();
+        }
+        function fail(msg) { var e = $('ppErr'); if (e) { e.textContent = msg; e.style.display = 'block'; } }
+        function send() {
+            if (P.busy) return;
+            var name = $('ppName').value.trim(), phone = $('ppPhone').value.trim(),
+                cid = ($('ppCid').value || '').trim().toUpperCase(), note = $('ppNote').value.trim();
+            var lines = cartLines();
+            if (!lines.length) return fail('Your cart is empty.');
+            if (name.length < 2) return fail('Please enter your name.');
+            if (phone.replace(/\D/g, '').length < 6) return fail('Please enter a phone number the workshop can reach you on.');
+            if (!P.pending && Date.now() - P.lastSent < 15000) return fail('Please wait a moment before sending another request.');
+            var t = totals(), id, order;
+            if (P.pending && P.pending.sig === JSON.stringify([lines, name, phone, cid, note, P.promoCode])) { id = P.pending.id; order = P.pending.order; }
+            else {
+                id = rid(24);
+                order = {
+                    ref: id.slice(0, 6).toUpperCase(), createdAt: firebase.database.ServerValue.TIMESTAMP, status: 'pending',
+                    customerName: name, phone: phone, items: lines, subtotal: t.sub, discount: t.disc, total: t.total, currency: cur()
+                };
+                if (cid) order.clientId = cid;
+                if (note) order.note = note;
+                if (t.disc && P.promoCode) order.promoCode = P.promoCode;
+                P.pending = { id: id, order: order, sig: JSON.stringify([lines, name, phone, cid, note, P.promoCode]) };
+            }
+            var btn = $('ppSend'), path = 'workshops/' + P.uid + '/portalOrders/' + id;
+            P.busy = true; btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending...';
+            function done() {
+                var my = getMy(); my.unshift({ id: id, ref: order.ref, at: Date.now() }); setMy(my);
+                try { localStorage.setItem('repairProPortalCustomer', JSON.stringify({ name: name, phone: phone })); } catch (e) {}
+                P.cart = {}; P.promoCode = ''; P.promoMsg = null; P.pending = null; P.draft = null; P.lastSent = Date.now(); P.lastRef = order.ref; P.busy = false;
+                setView('done');
+            }
+            function bad(msg) { P.busy = false; var b = $('ppSend'); if (b) { b.disabled = false; b.innerHTML = '<i class="fas fa-paper-plane"></i> Send order request'; } fail(msg); }
+            wt(fbDb.ref(path).set(order), 15000).then(done).catch(function(e) {
+                if (isPerm(e)) {
+                    // An earlier attempt may already have gone through; check before giving up.
+                    return fbDb.ref(path).once('value').then(function(s) {
+                        if (s.exists()) done(); else bad('The shop cannot take orders yet. Please contact the workshop directly.');
+                    }).catch(function() { bad('The shop cannot take orders yet. Please contact the workshop directly.'); });
+                }
+                bad('Could not send your request. Check your internet connection and try again.');
+            });
+        }
+
+        view.addEventListener('click', function(e) {
+            var b = e.target.closest('[data-act]'); if (!b) return;
+            var act = b.getAttribute('data-act'), id = b.getAttribute('data-id');
+            if (act === 'close') closeShop();
+            else if (act === 'catalog') setView('catalog');
+            else if (act === 'orders') setView('orders');
+            else if (act === 'cart') setView('cart');
+            else if (act === 'add' || act === 'inc') {
+                var p = prodById(id); if (!p) return;
+                var q = (P.cart[id] || 0) + 1;
+                if (q > maxQty(p)) return;
+                P.cart[id] = q; P.pending = null; render();
+            } else if (act === 'dec') {
+                var q2 = (P.cart[id] || 0) - 1;
+                if (q2 <= 0) delete P.cart[id]; else P.cart[id] = q2;
+                P.pending = null; render();
+            } else if (act === 'promo') applyPromo();
+            else if (act === 'send') send();
+        });
+        $('ppShopBtn').addEventListener('click', openShop);
+        $('ppOrdersBtn').addEventListener('click', function() {
+            $('lookupForm').style.display = 'none';
+            view.style.display = 'block';
+            P.fromShop = false;
+            if (P.products === null) P.products = [];
+            setView('orders');
+        });
+        renderExtras();
+    }
+
+    function boot() {
+        try { initPortal(); } catch (e) { console.error('[Portal upgrades]', e); }
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();
+</script>
+
+<!-- PORTAL: add to home screen -->
+<style>
+
+body .pwa-wrap { text-align: center; }
+body .pwa-btn { display: inline-flex; align-items: center; gap: 10px; background: rgba(255,255,255,0.96); color: #4c51bf; border: none; border-radius: 999px; padding: 10px 20px 10px 12px; font-weight: 800; font-size: 14px; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,0.22); margin-bottom: 12px; font-family: inherit; }
+body .pwa-btn img, body .pwa-btn .pwa-ico { width: 30px; height: 30px; border-radius: 8px; object-fit: cover; background: #edf2f7; display: flex; align-items: center; justify-content: center; font-size: 15px; color: #667eea; }
+#pwaHelp { position: fixed; inset: 0; z-index: 100000; background: rgba(0,0,0,0.6); display: none; align-items: center; justify-content: center; padding: 20px; }
+#pwaHelp.open { display: flex; }
+#pwaHelp .pwa-card { background: #fff; color: #2d3748; border-radius: 20px; max-width: 380px; width: 100%; padding: 22px 20px; box-shadow: 0 20px 60px rgba(0,0,0,0.4); max-height: 90vh; overflow-y: auto; text-align: left; font-family: inherit; }
+#pwaHelp .pwa-top { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+#pwaHelp .pwa-top img { width: 64px; height: 64px; border-radius: 15px; box-shadow: 0 3px 10px rgba(0,0,0,0.2); }
+#pwaHelp h3 { margin: 0; font-size: 18px; }
+#pwaHelp p { margin: 2px 0 0; font-size: 13px; color: #718096; }
+#pwaHelp ol { margin: 12px 0 16px 20px; padding: 0; font-size: 15px; line-height: 1.55; }
+#pwaHelp ol li { margin-bottom: 6px; }
+#pwaHelp .pwa-close { width: 100%; padding: 13px; border: none; border-radius: 12px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: #fff; font-weight: 800; font-size: 15px; cursor: pointer; }
+</style>
+<script>
+
+(function() {
+    function $(id) { return document.getElementById(id); }
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+    var footer = $('portalFooter');
+    var overlay = document.body;
+    if (!footer || !overlay) return;
+
+    // Already opened from the home screen: nothing to offer.
+    var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    if (standalone) return;
+
+    var ua = navigator.userAgent || '';
+    var isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var isAndroid = /Android/i.test(ua);
+    var deferred = null;
+    var icons = null;            // { i192, i512, m512 } data URLs once built
+    var built = false;
+
+    /* ----- button + help sheet ----- */
+    footer.insertAdjacentHTML('afterbegin',
+        '<div class="pwa-wrap"><button type="button" class="pwa-btn" id="pwaInstallBtn">' +
+        '<span class="pwa-ico" id="pwaBtnIco"><i class="fas fa-mobile-alt"></i></span> Add this portal to your home screen</button></div>');
+    overlay.insertAdjacentHTML('beforeend',
+        '<div id="pwaHelp" role="dialog" aria-modal="true"><div class="pwa-card">' +
+        '<div class="pwa-top"><img id="pwaHelpImg" alt=""><div><h3 id="pwaHelpName"></h3><p>Open your repair status in one tap</p></div></div>' +
+        '<ol id="pwaSteps"></ol><button type="button" class="pwa-close" id="pwaClose">Got it</button></div></div>');
+    var btn = $('pwaInstallBtn'), help = $('pwaHelp');
+
+    function workshopName() {
+        var n = $('workshopName');
+        var t = n ? n.textContent.trim() : '';
+        return t || 'Repair Portal';
+    }
+
+    /* ----- icon drawing ----- */
+    function drawIcon(img, size, pad, name) {
+        var c = document.createElement('canvas');
+        c.width = c.height = size;
+        var x = c.getContext('2d');
+        if (img) {
+            x.fillStyle = '#ffffff';
+            x.fillRect(0, 0, size, size);
+            var inner = size * (1 - 2 * pad);
+            var k = Math.min(inner / img.width, inner / img.height);
+            var w = img.width * k, h = img.height * k;
+            x.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+        } else {
+            var g = x.createLinearGradient(0, 0, size, size);
+            g.addColorStop(0, '#667eea'); g.addColorStop(1, '#764ba2');
+            x.fillStyle = g; x.fillRect(0, 0, size, size);
+            x.fillStyle = '#ffffff'; x.textAlign = 'center'; x.textBaseline = 'middle';
+            x.font = '800 ' + Math.round(size * 0.5) + 'px sans-serif';
+            x.fillText((name || 'R').trim().charAt(0).toUpperCase(), size / 2, size / 2 + size * 0.03);
+        }
+        return c.toDataURL('image/png');
+    }
+    function makeIcons(img, name) {
+        return {
+            i192: drawIcon(img, 192, 0.1, name),
+            i512: drawIcon(img, 512, 0.1, name),
+            m512: drawIcon(img, 512, 0.22, name),     // extra padding so round/squircle masks never cut the logo
+            a180: drawIcon(img, 180, 0.1, name)       // iPhone home-screen icon
+        };
+    }
+
+    /* ----- manifest + head tags ----- */
+    function setHead(rel, attrs) {
+        var el = document.head.querySelector('link[rel="' + rel + '"]');
+        if (!el) { el = document.createElement('link'); el.rel = rel; document.head.appendChild(el); }
+        for (var k in attrs) el.setAttribute(k, attrs[k]);
+    }
+    function setMeta(name, content) {
+        var el = document.head.querySelector('meta[name="' + name + '"]');
+        if (!el) { el = document.createElement('meta'); el.name = name; document.head.appendChild(el); }
+        el.setAttribute('content', content);
+    }
+    function applyInstallAssets() {
+        var name = workshopName();
+        var short = name.length > 12 ? name.slice(0, 12).trim() : name;
+        var sp = new URLSearchParams(window.location.search); sp.delete('cid'); var qs = sp.toString();
+        var start = window.location.origin + window.location.pathname + (qs ? '?' + qs : '');
+        var scope = window.location.origin + window.location.pathname.replace(/[^\/]*$/, '');
+        var manifest = {
+            name: name, short_name: short, description: 'Repair status for ' + name,
+            id: start, start_url: start, scope: scope, display: 'standalone',
+            background_color: '#ffffff', theme_color: '#667eea',
+            icons: [
+                { src: icons.i192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+                { src: icons.i512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+                { src: icons.m512, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+            ]
+        };
+        try {
+            var blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
+            setHead('manifest', { href: URL.createObjectURL(blob) });
+        } catch (e) { console.warn('[PWA] manifest', e); }
+        // The workshop icon replaces the default RepairPro icons on this page.
+        var old = document.head.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
+        for (var i = 0; i < old.length; i++) old[i].parentNode.removeChild(old[i]);
+        setHead('icon', { type: 'image/png', href: icons.i192 });
+        setHead('apple-touch-icon', { href: icons.a180 });
+        setMeta('apple-mobile-web-app-capable', 'yes');
+        setMeta('mobile-web-app-capable', 'yes');
+        setMeta('apple-mobile-web-app-title', short);
+        setMeta('theme-color', '#667eea');
+        $('pwaBtnIco').innerHTML = '<img alt="" src="' + icons.i192 + '">';
+        $('pwaHelpImg').src = icons.a180;
+        $('pwaHelpName').textContent = name;
+        document.title = name;
+        built = true;
+    }
+    function build() {
+        if (built) return;
+        var name = workshopName();
+        var logo = document.querySelector('#portalLogo img');
+        function fallback() { try { icons = makeIcons(null, name); applyInstallAssets(); } catch (e) { console.warn('[PWA] icons', e); } }
+        if (!logo || !logo.src) { fallback(); return; }
+        var img = new Image();
+        if (!/^data:/.test(logo.src)) img.crossOrigin = 'anonymous';
+        img.onload = function() {
+            try { icons = makeIcons(img, name); applyInstallAssets(); }
+            catch (e) { fallback(); }      // logo blocked from being drawn (other website without permission)
+        };
+        img.onerror = fallback;
+        img.src = logo.src;
+    }
+
+    // Build once the portal has loaded the workshop logo and name (or after a short wait if there is no logo).
+    var logoBox = $('portalLogo');
+    var waitTimer = setTimeout(build, 6000);
+    if (logoBox && window.MutationObserver) {
+        var mo = new MutationObserver(function() {
+            if (logoBox.querySelector('img')) { mo.disconnect(); clearTimeout(waitTimer); setTimeout(build, 50); }
+        });
+        mo.observe(logoBox, { childList: true, subtree: true });
+        if (logoBox.querySelector('img')) { mo.disconnect(); clearTimeout(waitTimer); setTimeout(build, 50); }
+    }
+
+    // Lets Chrome treat the page as installable on Android (the file sw.js is optional; nothing breaks without it).
+    if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
+        navigator.serviceWorker.register('sw.js').catch(function() {});
+    }
+
+    /* ----- install flow ----- */
+    window.addEventListener('beforeinstallprompt', function(e) { e.preventDefault(); deferred = e; });
+    window.addEventListener('appinstalled', function() { deferred = null; btn.parentNode.style.display = 'none'; closeHelp(); });
+
+    function steps() {
+        if (isIOS) {
+            return ['Open this page in <strong>Safari</strong> if it is not already.',
+                    'Tap the <strong>Share</strong> button (the square with an arrow pointing up).',
+                    'Scroll down and tap <strong>Add to Home Screen</strong>.',
+                    'Tap <strong>Add</strong>. The workshop icon will appear on your home screen.'];
+        }
+        if (isAndroid) {
+            return ['Tap the <strong>menu</strong> button of your browser (the three dots).',
+                    'Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.',
+                    'Confirm. The workshop icon will appear on your home screen.'];
+        }
+        return ['In Chrome or Edge, click the <strong>install</strong> icon at the right end of the address bar,',
+                'or open the browser menu and choose <strong>Install</strong> / <strong>Add to Home screen</strong>.'];
+    }
+    function openHelp() {
+        if (!built) build();
+        $('pwaSteps').innerHTML = steps().map(function(s) { return '<li>' + s + '</li>'; }).join('');
+        if (!$('pwaHelpName').textContent) $('pwaHelpName').textContent = workshopName();
+        help.classList.add('open');
+    }
+    function closeHelp() { help.classList.remove('open'); }
+    $('pwaClose').addEventListener('click', closeHelp);
+    help.addEventListener('click', function(e) { if (e.target === help) closeHelp(); });
+
+    btn.addEventListener('click', function() {
+        if (deferred) {
+            var d = deferred; deferred = null;
+            try { d.prompt(); if (d.userChoice) d.userChoice.then(function() {}); return; } catch (e) {}
+        }
+        openHelp();
+    });
+})();
+</script>
 </body>
 </html>
