@@ -3001,5 +3001,32 @@ body .pwa-btn img, body .pwa-btn .pwa-ico { width: 30px; height: 30px; border-ra
     });
 })();
 </script>
+
+<script>
+/* Quote approval card */
+setInterval(function () {
+    var c = window.currentPortalClient, card = document.getElementById('quoteCard'), q = c && c.quote;
+    var done = q && (localStorage.getItem('quoteDone_' + q.id) || (portalThreadMessages || []).some(function (m) { return String(m.text).indexOf('[' + q.id + ']') > -1; }));
+    if (!q || done) { if (card) card.remove(); return; }
+    if (card) return;
+    card = document.createElement('div'); card.id = 'quoteCard';
+    card.style.cssText = 'position:fixed;left:10px;right:10px;bottom:10px;z-index:99999;max-width:440px;margin:auto;padding:16px;border-radius:14px;background:#fff;color:#1a202c;box-shadow:0 8px 30px rgba(0,0,0,.35);';
+    var t = document.createElement('p'); t.textContent = 'The workshop asks you to approve a new total price of ' + q.amount.toLocaleString() + '. Reason: ' + q.reason; card.appendChild(t);
+    var s = document.createElement('p');
+    ['APPROVED', 'DECLINED'].forEach(function (word) {
+        var b = document.createElement('button'); b.textContent = word === 'APPROVED' ? 'Approve' : 'Decline';
+        b.style.cssText = 'padding:11px 18px;margin-right:8px;border:0;border-radius:8px;color:#fff;background:' + (word === 'APPROVED' ? '#2f855a' : '#c53030');
+        b.onclick = function () {
+            var input = document.getElementById('portalMessageInput');
+            if (portalPreviewMode || !input) { s.textContent = 'Replies cannot be sent from here.'; return; }
+            input.value = word + ' quote of ' + q.amount + ' [' + q.id + ']';
+            s.textContent = 'Sending...';
+            sendPortalMessage();
+        };
+        card.appendChild(b);
+    });
+    card.appendChild(s); document.body.appendChild(card);
+}, 1500);
+</script>
 </body>
 </html>
