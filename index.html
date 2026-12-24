@@ -3233,19 +3233,41 @@ setInterval(function () {
     var card = function (id) { return Array.from(document.querySelectorAll('.pp-prod')).find(function (c) { return c.dataset.pid === id; }); };
     function details(item) {
         var id = item.dataset.pid, text = function (s) { var n = item.querySelector(s); return n ? n.textContent : ''; };
-        var w = el('div', 'position:fixed;inset:0;z-index:100002;background:#fff;color:#1a202c;overflow:auto;'), x = el('div', 'max-width:520px;margin:auto;padding:14px 16px 30px;');
-        var back = el('button', 'padding:9px 16px;border:0;border-radius:20px;background:#edf2f7;color:#1a202c;', '\u2190 Back'); back.onclick = function () { w.remove(); };
-        var big = el('div', 'margin:12px 0;'), thumb = item.querySelector('.pp-prod-img img');
-        if (thumb) { var first = el('img', 'width:100%;max-height:55vh;object-fit:contain;border-radius:14px;background:#f7fafc;'); first.src = thumb.src; big.appendChild(first); }
-        x.append(back, big, el('h2', 'margin:6px 0;', text('.pp-prod-name')), el('div', 'font-size:22px;font-weight:800;color:#5a67d8;', text('.pp-prod-price')), el('div', 'color:#c05621;', text('.pp-low')), el('p', 'white-space:pre-line;line-height:1.6;', text('.pp-prod-desc')));
-        var add = el('button', 'width:100%;padding:14px;border:0;border-radius:12px;background:#5a67d8;color:#fff;font-weight:700;', item.querySelector('.pp-add') ? 'Add to order' : 'Already in your order');
+        var w = el('div', 'position:fixed;inset:0;z-index:100002;background:#f4f5fb;color:#1a202c;overflow:auto;'), x = el('div', 'max-width:520px;margin:auto;padding-bottom:100px;');
+        var hero = el('div', 'position:relative;background:#fff;'), track = el('div', 'display:flex;overflow-x:auto;scroll-snap-type:x mandatory;height:52vh;');
+        var back = el('button', 'position:absolute;top:12px;left:12px;z-index:2;width:42px;height:42px;border:0;border-radius:50%;background:rgba(255,255,255,.92);box-shadow:0 2px 10px rgba(0,0,0,.2);font-size:20px;color:#1a202c;', '\u2190'); back.onclick = function () { w.remove(); };
+        var count = el('div', 'position:absolute;bottom:12px;right:12px;padding:4px 12px;border-radius:14px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;');
+        var strip = el('div', 'display:flex;gap:8px;overflow-x:auto;padding:10px 14px;background:#fff;border-radius:0 0 24px 24px;');
+        function fill(photos, clip) {
+            track.textContent = ''; strip.textContent = '';
+            var list = photos.map(function (s) { return { src: s }; }); if (clip) list.push({ src: clip, video: true });
+            list.forEach(function (m, n) {
+                var slide = el('div', 'flex:0 0 100%;scroll-snap-align:center;display:flex;align-items:center;justify-content:center;'), node = el(m.video ? 'video' : 'img', 'max-width:100%;max-height:100%;object-fit:contain;');
+                node.src = m.src; if (m.video) { node.controls = true; node.playsInline = true; } else node.onclick = function () { zoom(m.src); };
+                slide.appendChild(node); track.appendChild(slide);
+                var t = el(m.video ? 'div' : 'img', 'width:58px;height:58px;flex:0 0 auto;border-radius:12px;object-fit:cover;border:2px solid #e2e8f0;display:flex;align-items:center;justify-content:center;background:#edf2f7;cursor:pointer;', m.video ? '\u25B6' : '');
+                if (!m.video) t.src = m.src; t.onclick = function () { track.scrollTo({ left: n * track.clientWidth, behavior: 'smooth' }); }; strip.appendChild(t);
+            });
+            strip.style.display = list.length > 1 ? 'flex' : 'none';
+            function mark() { var n = Math.round(track.scrollLeft / (track.clientWidth || 1)); count.textContent = (n + 1) + ' / ' + list.length; count.style.display = list.length > 1 ? '' : 'none'; Array.from(strip.children).forEach(function (t, i) { t.style.borderColor = i === n ? '#5a67d8' : '#e2e8f0'; }); }
+            track.onscroll = mark; mark();
+        }
+        var thumb = item.querySelector('.pp-prod-img img'); fill(thumb ? [thumb.src] : [], '');
+        hero.append(back, track, count);
+        var info = el('div', 'margin:12px;padding:18px;background:#fff;border-radius:18px;box-shadow:0 3px 14px rgba(0,0,0,.07);');
+        info.append(el('h2', 'margin:0 0 8px;font-size:21px;', text('.pp-prod-name')), el('div', 'font-size:26px;font-weight:800;color:#5a67d8;', text('.pp-prod-price')), el('div', 'display:inline-block;margin-top:8px;padding:4px 12px;border-radius:12px;font-size:12px;font-weight:700;background:' + (text('.pp-low') ? '#feebc8;color:#9c4221;' : '#c6f6d5;color:#22543d;'), text('.pp-low') || 'In stock'));
+        var about = el('div', info.style.cssText); about.append(el('h4', 'margin:0 0 6px;', 'Description'), el('p', 'margin:0;white-space:pre-line;line-height:1.6;color:#4a5568;', text('.pp-prod-desc') || 'Ask the workshop for more details.'));
+        var status = el('div', 'text-align:center;font-size:13px;color:#718096;', 'Loading more photos...');
+        var bar = el('div', 'position:fixed;left:0;right:0;bottom:0;padding:12px 16px;background:#fff;box-shadow:0 -4px 16px rgba(0,0,0,.1);');
+        var add = el('button', 'display:block;width:100%;max-width:490px;margin:auto;padding:15px;border:0;border-radius:14px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-weight:700;font-size:16px;', item.querySelector('.pp-add') ? 'Add to order' : 'Already in your order');
         add.onclick = function () { var c = card(id), real = c && c.querySelector('.pp-add'); if (real) real.click(); add.textContent = 'Added to your order'; add.disabled = true; setTimeout(function () { w.remove(); }, 700); };
-        add.disabled = !item.querySelector('.pp-add'); x.appendChild(add); w.appendChild(x); document.body.appendChild(w);
+        add.disabled = !item.querySelector('.pp-add'); bar.appendChild(add);
+        x.append(hero, strip, info, about, status); w.append(x, bar); document.body.appendChild(w); strip.style.display = 'none';
         path('media/' + id).once('value').then(function (s) {
-            var m = s.val(); if (!m) return;
-            if ((m.photos || []).filter(img).length) big.textContent = '';
-            media(big, m);
-        }).catch(function () {});
+            var m = s.val() || {}, photos = (m.photos || []).filter(img), clip = /^data:video\//.test(m.video || '') ? m.video : '';
+            status.textContent = '';
+            if (photos.length || clip) fill(photos.length ? photos : thumb ? [thumb.src] : [], clip);
+        }).catch(function () { status.textContent = 'Could not load more photos. Close and try again.'; });
     }
     document.addEventListener('click', function (e) {
         var item = e.target.closest('.pp-prod');
