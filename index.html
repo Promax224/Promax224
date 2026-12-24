@@ -1968,6 +1968,9 @@ async function submitPreCheckin() {
     if (!window.pciPhotos.length) { errEl.textContent = 'Please add a photo of the device'; errEl.style.display = 'block'; return; }
     if (!window.pciChoice()) { errEl.textContent = 'Please choose one option'; errEl.style.display = 'block'; return; }
 
+    const pickup = window.pciPickup();
+    if (pickup === false) { errEl.textContent = 'For pick up, share your location or type your address'; errEl.style.display = 'block'; return; }
+
     const id = 'PCI-' + Date.now() + '-' + Math.random().toString(36).substr(2, 5).toUpperCase();
     const submission = {
         id, name, phone, email: email || null, brand, model, issue,
@@ -1975,7 +1978,8 @@ async function submitPreCheckin() {
         submittedAt: new Date().toISOString(),
         photos: window.pciPhotos.length ? window.pciPhotos.slice() : null,
         submittedFromDevice: 'portal',
-        serviceType: window.pciChoice()
+        serviceType: window.pciChoice(),
+        pickup: pickup
     };
 
     const btn = document.getElementById('pciSubmitBtn');
@@ -3122,8 +3126,13 @@ setInterval(function () {
             else if (o.state === 'approved' || o.reply === 'APPROVED') d.appendChild(el('div', '', 'DIGITAL RECEIPT (price agreement)\n' + ((window.workshopData || {}).workshopName || '') + '\nName: ' + m.name + '\nIssue: ' + m.issue + '\nAgreed price: ' + o.price + '\nThis is not proof of payment.'));
             else if (o.reply) d.appendChild(el('div', '', 'You declined ' + o.price + '. The workshop may contact you.'));
             else {
-                var note = el('div', '', 'Price offer: ' + o.price); d.appendChild(note);
+                var note = el('div', '', (o.final ? 'FINAL price: ' : 'Price offer: ') + o.price); d.appendChild(note);
+                if (o.counter) { d.appendChild(el('div', '', 'You proposed ' + o.counter + '. Waiting for the workshop.')); x.appendChild(d); return; }
                 ['APPROVED', 'DECLINED'].forEach(function (w) { d.appendChild(button(w === 'APPROVED' ? 'Approve' : 'Decline', function () { path('preStatus/' + m.id + '/reply').set(w).catch(function () { note.textContent = 'Could not send. Try again.'; }); })); });
+                if (!o.final) d.appendChild(button('Make an offer', function () {
+                    this.disabled = true; var i = el('input', 'width:100%;box-sizing:border-box;padding:10px;margin-top:8px;'); i.type = 'number'; i.placeholder = 'Your price'; d.appendChild(i);
+                    d.appendChild(button('Send my offer', function () { var v = parseFloat(i.value); if (!(v > 0)) { i.style.borderColor = 'red'; return; } path('preStatus/' + m.id + '/counter').set(v).catch(function () { note.textContent = 'Could not send. Try again.'; }); }));
+                }));
             }
             x.appendChild(d);
         });
@@ -3139,6 +3148,46 @@ setInterval(function () {
             path('preStatus/' + m.id).on('value', function (s) { stat[m.id] = s.val(); if (s.val()) { open.textContent = 'My requests (updated)'; if (sheet) show(); } }, function () { watched[m.id] = false; });
         });
     }, 2000);
+})();
+</script>
+
+<script>
+/* Pick-up location and pre check-in on/off */
+(function () {
+    function el(tag, css, text) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (text) e.textContent = text; return e; }
+    var spot = null, asked = false, watching = false;
+    var box = el('div', 'display:none;margin:8px 0;'), note = el('div', 'font-size:13px;'), go = el('button', 'padding:10px 14px;border:0;border-radius:8px;background:#2b6cb0;color:#fff;', 'Share my location'), addr = el('input', 'width:100%;box-sizing:border-box;padding:10px;margin-top:6px;');
+    go.type = 'button'; addr.placeholder = 'Pick-up address or directions';
+    box.append(el('div', '', 'Where should we pick it up? *'), go, note, addr);
+    document.getElementById('pciSubmitBtn').before(box);
+    function locate() {
+        if (!navigator.geolocation) { note.textContent = 'Location is not available. Type your address.'; return; }
+        note.textContent = 'Getting your location...';
+        navigator.geolocation.getCurrentPosition(function (p) {
+            spot = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
+            note.textContent = 'Location added (within about ' + Math.round(spot.accuracy) + ' m).';
+        }, function () { note.textContent = 'Could not get your location. Type your address.'; }, { enableHighAccuracy: true, timeout: 15000 });
+    }
+    go.onclick = locate;
+    function wanted() { return /pick[\s-]*up/i.test(window.pciChoice()); }
+    document.addEventListener('change', function (e) { if (e.target.name !== 'pciType') return; box.style.display = wanted() ? '' : 'none'; if (wanted() && !asked) { asked = true; locate(); } });
+    window.pciPickup = function () {
+        if (!wanted()) return null;
+        var a = addr.value.trim().slice(0, 200);
+        if (!spot && !a) return false;
+        return Object.assign({ address: a }, spot || {});
+    };
+    var off = el('p', 'display:none;', 'Online pre check-in is not available. Please contact the workshop.');
+    var form = document.getElementById('pciSubmitBtn').parentNode; form.appendChild(off);
+    var timer = setInterval(function () {
+        if (watching || !fbDb || !workshopUid || !fbAuth.currentUser) return; watching = true;
+        fbDb.ref('workshops/' + workshopUid + '/portalContent/preCheckinOff').on('value', function (s) {
+            var closed = s.val() === true;
+            form.querySelectorAll('.portal-input-group, #pciChoices, #pciSubmitBtn').forEach(function (n) { n.style.display = closed ? 'none' : ''; });
+            if (closed) box.style.display = 'none';
+            off.style.display = closed ? '' : 'none';
+        }, function () { watching = false; });
+    }, 1500);
 })();
 </script>
 </body>
