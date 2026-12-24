@@ -626,7 +626,30 @@
     </div>
 
     <div class="connecting-state" id="connectingState">
-        <div class="spinner"></div>
+        <div class="fixanim" aria-hidden="true">
+            <div class="fx-ring"></div>
+            <div class="fx-orbit"><span>&#128295;</span><span>&#9881;&#65039;</span><span>&#128267;</span></div>
+            <div class="fx-phone"><div class="fx-scan"></div><div class="fx-check">&#10003;</div></div>
+        </div>
+        <div class="fx-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <style>
+        .fixanim{position:relative;width:180px;height:180px;margin:0 auto 14px}
+        .fx-ring{position:absolute;inset:14px;border-radius:50%;border:3px solid #e2e8f0;border-top-color:#667eea;border-bottom-color:#764ba2;animation:fxspin 1.6s linear infinite}
+        .fx-orbit{position:absolute;inset:0;animation:fxspin 5s linear infinite}
+        .fx-orbit span{position:absolute;font-size:24px;line-height:1}
+        .fx-orbit span:nth-child(1){left:78px;top:0}.fx-orbit span:nth-child(2){left:8px;top:122px}.fx-orbit span:nth-child(3){right:8px;top:122px}
+        .fx-phone{position:absolute;left:62px;top:40px;width:56px;height:100px;box-sizing:border-box;border:4px solid #2d3748;border-radius:12px;background:linear-gradient(160deg,#667eea,#764ba2);overflow:hidden;animation:fxfloat 2s ease-in-out infinite}
+        .fx-scan{position:absolute;left:0;right:0;height:4px;background:#7ff5d0;box-shadow:0 0 14px 6px rgba(127,245,208,.6);animation:fxscan 1.8s ease-in-out infinite}
+        .fx-check{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-size:30px;animation:fxpop 3.6s ease infinite}
+        .fx-dots{display:flex;gap:8px;justify-content:center}.fx-dots i{width:9px;height:9px;border-radius:50%;background:#667eea;animation:fxdot 1.2s infinite}
+        .fx-dots i:nth-child(2){animation-delay:.2s}.fx-dots i:nth-child(3){animation-delay:.4s}
+        @keyframes fxspin{to{transform:rotate(360deg)}}
+        @keyframes fxfloat{50%{transform:translateY(-7px)}}
+        @keyframes fxscan{0%,100%{top:0}50%{top:88px}}
+        @keyframes fxpop{0%,55%{opacity:0;transform:scale(.3)}70%,90%{opacity:1;transform:scale(1)}100%{opacity:0}}
+        @keyframes fxdot{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-6px)}}
+        @media (prefers-reduced-motion:reduce){.fixanim *,.fx-dots i{animation:none!important}.fx-check{opacity:1}}
+        </style>
         <p style="color: #718096;">Connecting to workshop...</p>
     </div>
 
@@ -2658,7 +2681,7 @@ body .pp-link { background: none; border: none; color: #5a67d8; font-weight: 700
             else {
                 h += '<div class="pp-grid">' + list.map(function(p) {
                     var q = P.cart[p.id] || 0, left = p.stock == null ? null : Number(p.stock);
-                    return '<div class="pp-prod" data-grp="' + esc(p.group || '') + '"><div class="pp-prod-img">' + (okImg(p.photo) ? '<img src="' + esc(p.photo) + '" alt="">' : '<i class="fas fa-box"></i>') + '</div>' +
+                    return '<div class="pp-prod" data-pid="' + esc(p.id) + '" data-grp="' + esc(p.group || '') + '"><div class="pp-prod-img">' + (okImg(p.photo) ? '<img src="' + esc(p.photo) + '" alt="">' : '<i class="fas fa-box"></i>') + '</div>' +
                         '<div class="pp-prod-name">' + esc(p.name) + '</div>' + (p.description ? '<div class="pp-prod-desc">' + esc(p.description) + '</div>' : '') +
                         '<div class="pp-prod-price">' + esc(money(p.price)) + '</div>' + (left != null && left <= 5 ? '<div class="pp-low">Only ' + left + ' left</div>' : '') +
                         (q ? qtyCtl(p.id, q) : '<button type="button" class="pp-add" data-act="add" data-id="' + esc(p.id) + '">Add</button>') + '</div>';
@@ -3106,8 +3129,9 @@ setInterval(function () {
     }
     window.pciChoice = function () { var r = box.querySelector('input:checked'); return r ? r.value : ''; };
     var defaults = ['Request pick up', 'Already dropped off', 'Just inquiring'], got = false, stat = {}, watched = {};
+    try { stat = JSON.parse(localStorage.getItem('pciStat')) || {}; } catch (e) {}
     draw(defaults);
-    window.pciRemember = function (s) { var l = mine(); l.unshift({ id: s.id, name: s.name, device: [s.brand, s.model].filter(Boolean).join(' '), issue: s.issue }); try { localStorage.setItem('pciMine', JSON.stringify(l.slice(0, 5))); } catch (e) {} };
+    window.pciRemember = function (s) { var l = mine(); l.unshift({ id: s.id, name: s.name, device: [s.brand, s.model].filter(Boolean).join(' '), issue: s.issue, type: s.serviceType }); try { localStorage.setItem('pciMine', JSON.stringify(l.slice(0, 5))); } catch (e) {} };
     var open = el('button', 'position:fixed;left:10px;bottom:10px;z-index:99998;padding:11px 14px;border:0;border-radius:22px;background:#2b6cb0;color:#fff;display:none;', 'My requests');
     document.body.appendChild(open);
     var sheet, seen = '';
@@ -3121,7 +3145,8 @@ setInterval(function () {
         mine().forEach(function (m) {
             var o = stat[m.id], d = el('div', 'border:1px solid #cbd5e0;border-radius:10px;padding:10px;margin:10px 0;white-space:pre-line;');
             d.appendChild(el('b', '', m.device + ' (' + m.id + ')'));
-            if (!o) d.appendChild(el('div', '', 'Waiting for the workshop.'));
+            if (o && o.stage) d.appendChild(el('div', 'font-weight:700;color:#2f855a;', o.stage === 'received' ? 'Your device has been received.' : 'Request received. Waiting for ' + (/pick[\s-]*up/i.test(m.type) ? 'pick up.' : 'drop off.')));
+            if (!o || !o.state) d.appendChild(el('div', '', (o && o.stage ? '' : 'Waiting for the workshop.')));
             else if (o.state === 'declined') d.appendChild(el('div', '', 'Declined: ' + o.reason));
             else if (o.state === 'approved' || o.reply === 'APPROVED') d.appendChild(el('div', '', 'DIGITAL RECEIPT (price agreement)\n' + ((window.workshopData || {}).workshopName || '') + '\nName: ' + m.name + '\nIssue: ' + m.issue + '\nAgreed price: ' + o.price + '\nThis is not proof of payment.'));
             else if (o.reply) d.appendChild(el('div', '', 'You declined ' + o.price + '. The workshop may contact you.'));
@@ -3139,13 +3164,14 @@ setInterval(function () {
         sheet.appendChild(x); document.body.appendChild(sheet);
     }
     open.onclick = show;
+    if (mine().length) open.style.display = '';
     setInterval(function () {
         if (!fbDb || !workshopUid || !fbAuth.currentUser) return;
         if (!got) { got = true; path('portalContent/contact/choices').on('value', function (s) { var l = String(s.val() || '').split('\n').map(function (t) { return t.trim(); }).filter(Boolean); draw(l.length ? l : defaults); }, function () { got = false; }); }
         open.style.display = mine().length ? '' : 'none';
         mine().forEach(function (m) {
             if (watched[m.id]) return; watched[m.id] = true;
-            path('preStatus/' + m.id).on('value', function (s) { stat[m.id] = s.val(); if (s.val()) { open.textContent = 'My requests (updated)'; if (sheet) show(); } }, function () { watched[m.id] = false; });
+            path('preStatus/' + m.id).on('value', function (s) { stat[m.id] = s.val(); try { localStorage.setItem('pciStat', JSON.stringify(stat)); } catch (e) {} if (s.val()) { open.textContent = 'My requests (updated)'; if (sheet) show(); } }, function () { watched[m.id] = false; });
         });
     }, 2000);
 })();
@@ -3188,6 +3214,70 @@ setInterval(function () {
             off.style.display = closed ? '' : 'none';
         }, function () { watching = false; });
     }, 1500);
+})();
+</script>
+
+<script>
+/* About us and shop item gallery */
+(function () {
+    function el(tag, css, text) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (text) e.textContent = text; return e; }
+    var img = function (s) { return /^data:image\//.test(s); };
+    function zoom(src) { var w = el('div', 'position:fixed;inset:0;z-index:100003;background:rgba(0,0,0,.9);display:flex;align-items:center;justify-content:center;'), i = el('img', 'max-width:96%;max-height:92%;'); i.src = src; w.appendChild(i); w.onclick = function () { w.remove(); }; document.body.appendChild(w); }
+    function media(host, m) {
+        var row = el('div', 'display:flex;gap:8px;overflow-x:auto;margin:10px 0;');
+        (m.photos || []).filter(img).forEach(function (s) { var i = el('img', 'height:130px;border-radius:12px;flex:0 0 auto;'); i.src = s; i.onclick = function () { zoom(s); }; row.appendChild(i); });
+        host.appendChild(row);
+        if (/^data:video\//.test(m.video || '')) { var v = el('video', 'width:100%;border-radius:12px;'); v.controls = true; v.playsInline = true; v.src = m.video; host.appendChild(v); }
+    }
+    function path(p) { return fbDb.ref('workshops/' + workshopUid + '/portalContent/' + p); }
+    document.addEventListener('click', function (e) {
+        var pic = e.target.closest('.pp-prod-img'); if (!pic) return;
+        var id = pic.parentNode.dataset.pid; if (!id) return;
+        path('media/' + id).once('value').then(function (s) {
+            var m = s.val(); if (!m) return;
+            var w = el('div', 'position:fixed;inset:0;z-index:100002;background:rgba(0,0,0,.6);overflow:auto;padding:14px;'), x = el('div', 'max-width:460px;margin:30px auto;padding:14px;border-radius:16px;background:#fff;color:#1a202c;'), b = el('button', 'padding:9px 14px;', 'Close');
+            b.onclick = function () { w.remove(); }; x.appendChild(b); media(x, m); w.appendChild(x); document.body.appendChild(w);
+        }).catch(function () {});
+    });
+    var started = false;
+    setInterval(function () {
+        if (started || !fbDb || !workshopUid || !fbAuth.currentUser) return; started = true;
+        path('about').on('value', function (s) {
+            var a = s.val(), old = document.getElementById('aboutUs'); if (old) old.remove(); if (!a) return;
+            var card = el('div', 'margin:12px 16px;padding:18px;border-radius:18px;background:#fff;color:#1a202c;box-shadow:0 4px 18px rgba(0,0,0,.12);border-top:5px solid #667eea;'); card.id = 'aboutUs';
+            card.appendChild(el('h3', 'margin:0 0 8px;', a.title || 'About us'));
+            card.appendChild(el('p', 'white-space:pre-line;line-height:1.5;', a.text || ''));
+            media(card, a);
+            var chips = el('div', 'display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;');
+            String(a.links || '').split('\n').forEach(function (l) { var p = l.split('|'), u = (p[1] || '').trim(); if (!/^https?:\/\//i.test(u)) return; var c = el('a', 'padding:8px 14px;border-radius:20px;background:#667eea;color:#fff;text-decoration:none;', p[0].trim() || 'Link'); c.href = u; c.target = '_blank'; c.rel = 'noopener'; chips.appendChild(c); });
+            card.appendChild(chips);
+            document.getElementById('workshopContactResults').after(card);
+        }, function () { started = false; });
+    }, 1500);
+})();
+</script>
+
+<style>
+body:not(.portal-has-wallpaper) .portal-footer { background: #fff; color: #4a5568; width: 100%; max-width: 520px; box-sizing: border-box; }
+body:not(.portal-has-wallpaper) .portal-footer strong { color: #5a67d8; }
+</style>
+<script>
+/* Slow and offline connection help */
+(function () {
+    var box = document.getElementById('connectingState'), since = 0;
+    var help = document.createElement('div'); help.style.cssText = 'display:none;margin-top:12px;color:#4a5568;';
+    var text = document.createElement('p'), again = document.createElement('button');
+    again.type = 'button'; again.textContent = 'Try again'; again.style.cssText = 'padding:11px 20px;border:0;border-radius:10px;background:#5a67d8;color:#fff;';
+    again.onclick = function () { location.reload(); };
+    help.append(text, again); box.appendChild(help);
+    setInterval(function () {
+        if (!box.offsetParent) { since = 0; help.style.display = 'none'; return; }
+        since = since || Date.now();
+        var offline = !navigator.onLine;
+        if (!offline && Date.now() - since < 15000) { help.style.display = 'none'; return; }
+        text.textContent = offline ? 'You are offline. Connect to the internet and try again.' : 'Your connection is slow. You can keep waiting or try again.';
+        help.style.display = '';
+    }, 1000);
 })();
 </script>
 </body>
