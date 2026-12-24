@@ -1970,6 +1970,7 @@ async function submitPreCheckin() {
         id, name, phone, email: email || null, brand, model, issue,
         preferredDate: prefDate || null, status: 'pending',
         submittedAt: new Date().toISOString(),
+        photos: window.pciPhotos.length ? window.pciPhotos.slice() : null,
         submittedFromDevice: 'portal'
     };
 
@@ -1980,6 +1981,7 @@ async function submitPreCheckin() {
     try {
         await fbDb.ref('workshops/' + workshopUid + '/preCheckins/' + id).set(submission);
         rl.count++;
+        window.pciPhotos = []; document.getElementById('pciThumbs').innerHTML = ''; submission.photos = null;
         try { localStorage.setItem(rlKey, JSON.stringify(rl)); } catch (e) {}
         try { localStorage.setItem(PCI_LAST_KEY, JSON.stringify(submission)); } catch (e) {}
 
@@ -2647,7 +2649,7 @@ body .pp-link { background: none; border: none; color: #5a67d8; font-weight: 700
             else {
                 h += '<div class="pp-grid">' + list.map(function(p) {
                     var q = P.cart[p.id] || 0, left = p.stock == null ? null : Number(p.stock);
-                    return '<div class="pp-prod"><div class="pp-prod-img">' + (okImg(p.photo) ? '<img src="' + esc(p.photo) + '" alt="">' : '<i class="fas fa-box"></i>') + '</div>' +
+                    return '<div class="pp-prod" data-grp="' + esc(p.group || '') + '"><div class="pp-prod-img">' + (okImg(p.photo) ? '<img src="' + esc(p.photo) + '" alt="">' : '<i class="fas fa-box"></i>') + '</div>' +
                         '<div class="pp-prod-name">' + esc(p.name) + '</div>' + (p.description ? '<div class="pp-prod-desc">' + esc(p.description) + '</div>' : '') +
                         '<div class="pp-prod-price">' + esc(money(p.price)) + '</div>' + (left != null && left <= 5 ? '<div class="pp-low">Only ' + left + ' left</div>' : '') +
                         (q ? qtyCtl(p.id, q) : '<button type="button" class="pp-add" data-act="add" data-id="' + esc(p.id) + '">Add</button>') + '</div>';
@@ -3027,6 +3029,59 @@ setInterval(function () {
     });
     card.appendChild(s); document.body.appendChild(card);
 }, 1500);
+</script>
+
+<script>
+/* Pre check-in photos, shop filters, contact menu, auto reply */
+(function () {
+    window.pciPhotos = [];
+    function el(tag, css, text) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (text) e.textContent = text; return e; }
+    var issue = document.getElementById('pciIssue');
+    var box = el('div', 'margin:8px 0;'), pick = el('input'), thumbs = el('div');
+    pick.type = 'file'; pick.accept = 'image/*'; pick.multiple = true; thumbs.id = 'pciThumbs';
+    box.append(el('div', '', 'Photos (up to 3, tap a photo to remove it)'), pick, thumbs); issue.parentNode.after(box);
+    pick.onchange = async function () {
+        for (var f of Array.from(pick.files)) {
+            if (window.pciPhotos.length >= 3) break;
+            try {
+                var d = await compressPortalImage(f, 150); window.pciPhotos.push(d);
+                (function (src) { var i = el('img', 'width:70px;height:70px;object-fit:cover;margin:4px;border-radius:8px;'); i.src = src; i.onclick = function () { window.pciPhotos.splice(window.pciPhotos.indexOf(src), 1); i.remove(); }; thumbs.appendChild(i); })(d);
+            } catch (e) {}
+        }
+        pick.value = '';
+    };
+    var cfg = {}, got = false, group = '';
+    function contactMenu() {
+        var w = el('div', 'position:fixed;inset:0;z-index:100001;background:rgba(0,0,0,.6);padding:16px;overflow:auto;'), x = el('div', 'max-width:360px;margin:60px auto;padding:16px;border-radius:14px;background:#fff;color:#1a202c;');
+        x.appendChild(el('h3', '', 'Contact us'));
+        function add(label, href) { var a = el(href ? 'a' : 'div', 'display:block;padding:12px;margin:6px 0;border:1px solid #cbd5e0;border-radius:10px;color:#2b6cb0;text-decoration:none;', label); if (href) { a.href = href; a.target = '_blank'; a.rel = 'noopener'; } x.appendChild(a); return a; }
+        if (cfg.phone) add('Call ' + cfg.phone, 'tel:' + cfg.phone.replace(/[^0-9+]/g, ''));
+        if (cfg.whatsapp) add('WhatsApp', 'https://wa.me/' + cfg.whatsapp.replace(/\D/g, ''));
+        String(cfg.other || '').split('\n').forEach(function (line) { var p = line.split('|'), v = (p[1] || '').trim(); if (!p[0].trim()) return; var ok = /^(https?:|mailto:|tel:)/i.test(v); add(p[0].trim() + (v && !ok ? ': ' + v : ''), ok ? v : ''); });
+        add('Send a message here', '#').onclick = function (e) { e.preventDefault(); w.remove(); var i = document.getElementById('portalMessageInput'), c = document.getElementById('quoteCard'); if (c) c.style.display = 'none'; i.scrollIntoView(); i.focus(); setTimeout(function () { if (c) c.style.display = ''; }, 60000); };
+        add('Close', '#').onclick = function (e) { e.preventDefault(); w.remove(); };
+        w.appendChild(x); document.body.appendChild(w);
+    }
+    setInterval(function () {
+        if (!got && fbDb && workshopUid) { got = true; fbDb.ref('workshops/' + workshopUid + '/portalContent/contact').on('value', function (s) { cfg = s.val() || {}; }, function () { got = false; }); }
+        var card = document.getElementById('quoteCard');
+        if (card && !card.querySelector('.cu')) { var b = el('button', 'padding:11px 18px;border:0;border-radius:8px;color:#fff;background:#2b6cb0;', 'Contact us'); b.className = 'cu'; b.onclick = contactMenu; card.insertBefore(b, card.lastChild); }
+        var t = document.getElementById('portalMessageThread'), msgs = portalThreadMessages || [];
+        var mine = msgs.some(function (m) { return m.senderType === 'portal'; }), staff = msgs.some(function (m) { return m.senderType !== 'portal'; });
+        if (t && mine && !staff && !t.querySelector('.autoR')) { var a = el('div', 'margin:6px 0;padding:10px;border-radius:12px;background:#edf2f7;color:#1a202c;font-size:13px;', (cfg.autoReply || 'Thank you for your message. A staff member will reply to you soon.') + ' (automatic reply)'); a.className = 'autoR'; t.appendChild(a); t.scrollTop = t.scrollHeight; }
+        var grid = document.querySelector('.pp-grid'); if (!grid) return;
+        var prods = Array.from(grid.children), groups = [...new Set(prods.map(function (p) { return p.dataset.grp; }).filter(Boolean))];
+        if (!groups.length) return;
+        if (group && groups.indexOf(group) < 0) group = '';
+        function apply(g) { g.querySelectorAll('.pp-prod').forEach(function (p) { p.style.display = !group || p.dataset.grp === group ? '' : 'none'; }); }
+        if (!grid.previousElementSibling || grid.previousElementSibling.className !== 'grp') {
+            var bar = el('div', 'display:flex;gap:6px;overflow-x:auto;margin:8px 0;'); bar.className = 'grp';
+            [''].concat(groups).forEach(function (g) { var c = el('button', 'white-space:nowrap;padding:7px 14px;border-radius:16px;border:1px solid #667eea;', g || 'All'); c.type = 'button'; c.dataset.g = g; c.onclick = function () { group = g; apply(grid); paint(bar); }; bar.appendChild(c); });
+            function paint(b) { Array.from(b.children).forEach(function (c) { var on = c.dataset.g === group; c.style.background = on ? '#667eea' : '#fff'; c.style.color = on ? '#fff' : '#667eea'; }); }
+            grid.before(bar); paint(bar); apply(grid);
+        }
+    }, 1000);
+})();
 </script>
 </body>
 </html>
