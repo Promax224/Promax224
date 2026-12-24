@@ -3263,8 +3263,8 @@ setInterval(function () {
         add.onclick = function () { var c = card(id), real = c && c.querySelector('.pp-add'); if (real) real.click(); add.textContent = 'Added to your order'; add.disabled = true; setTimeout(function () { w.remove(); }, 700); };
         add.disabled = !item.querySelector('.pp-add'); bar.appendChild(add);
         x.append(hero, strip, info, about, status); w.append(x, bar); document.body.appendChild(w); strip.style.display = 'none';
-        path('media/' + id).once('value').then(function (s) {
-            var m = s.val() || {}, photos = (m.photos || []).filter(img), clip = /^data:video\//.test(m.video || '') ? m.video : '';
+        path('products/' + id).once('value').then(function (s) {
+            var m = s.val() || {}, photos = (m.photos || []).filter(img), clip = '';
             status.textContent = '';
             if (photos.length || clip) fill(photos.length ? photos : thumb ? [thumb.src] : [], clip);
         }).catch(function () { status.textContent = 'Could not load more photos. Close and try again.'; });
