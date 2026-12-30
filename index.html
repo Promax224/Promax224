@@ -1834,7 +1834,7 @@ function getWarrantyHtml(client) {
     if (client.status !== 'completed' && client.status !== 'delivered') {
         return '<div style="margin-top:10px;"><span class="warranty-badge pending"><i class="fas fa-shield-alt"></i> ' + client.warrantyDays + '-day warranty (starts after repair)</span></div>';
     }
-    var completedDate = new Date(client.updatedAt || client.createdAt);
+    var completedDate = new Date(client.statusSince || client.updatedAt || client.createdAt);
     var expiry = new Date(completedDate);
     expiry.setDate(expiry.getDate() + client.warrantyDays);
     var daysLeft = Math.ceil((expiry - new Date()) / (1000*60*60*24));
@@ -3500,6 +3500,91 @@ body:not(.portal-has-wallpaper) .portal-footer strong { color: #5a67d8; }
         bell.style.display = items.length ? '' : 'none';
         var b = bell.querySelector('b'); b.textContent = fresh.length || ''; b.style.display = fresh.length ? '' : 'none';
     }, 2000);
+})();
+</script>
+
+<script>
+/* Every WhatsApp link gets a country code; portal links go to the workshop */
+(function () {
+    var PORTAL = true, conf = {}, watching = false;
+    try { conf = JSON.parse(localStorage.getItem('waConf')) || {}; } catch (e) {}
+    function intl(n) {
+        var d = String(n || '').replace(/\D/g, ''), cc = String(conf.cc || '').replace(/\D/g, '');
+        if (d.indexOf('00') === 0) return d.slice(2);
+        if (d.charAt(0) === '0') return cc ? cc + d.slice(1) : null;
+        return cc && d.length === 9 && d.indexOf(cc) !== 0 ? cc + d : d;
+    }
+    function workshop() { var w = window.workshopData || {}; return conf.whatsapp || w.workshopPhone1 || w.workshopPhone2 || ''; }
+    function fix(url) {
+        var m = /^https:\/\/(?:wa\.me\/|api\.whatsapp\.com\/send\/?\?phone=)([+0-9%\s()-]*)([?&].*)?$/i.exec(String(url || ''));
+        if (!m) return url;
+        var to = decodeURIComponent(m[1] || '');
+        if (PORTAL) to = workshop() || to;
+        var text = /[?&]text=([^&]*)/.exec(m[2] || '');
+        var full = intl(to);
+        if (full === null) { warn(); return null; }
+        return 'https://wa.me/' + full + (text ? '?text=' + text[1] : '');
+    }
+    function warn() {
+        var n = document.createElement('div');
+        n.style.cssText = 'position:fixed;left:14px;right:14px;top:14px;z-index:100010;padding:14px;border-radius:12px;background:#c05621;color:#fff;';
+        n.textContent = PORTAL ? 'WhatsApp is not set up yet. Please contact the workshop another way.' : 'Set your country code first: Portal, then Contact options and auto reply.';
+        document.body.appendChild(n); setTimeout(function () { n.remove(); }, 6000);
+    }
+    var open = window.open;
+    window.open = function (url) { var args = Array.from(arguments); if (args.length) { args[0] = fix(url); if (args[0] === null) return null; } return open.apply(window, args); };
+    document.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('a[href]'); if (a) { var u = a.getAttribute('href'), v = fix(u); if (v === null) e.preventDefault(); else if (v !== u) a.setAttribute('href', v); } }, true);
+    setInterval(function () {
+        if (watching) return;
+        var ref = fbDb && workshopUid && fbAuth.currentUser ? fbDb.ref('workshops/' + workshopUid + '/portalContent/contact') : null; if (!ref) return; watching = true;
+        ref.on('value', function (s) { conf = s.val() || {}; try { localStorage.setItem('waConf', JSON.stringify({ cc: conf.cc, whatsapp: conf.whatsapp })); } catch (e) {} }, function () { watching = false; });
+    }, 2000);
+})();
+</script>
+
+<style>
+#shareBtn{position:fixed;right:14px;bottom:76px;z-index:99997;padding:13px 18px;border:0;border-radius:26px;color:#fff;font-weight:700;background:linear-gradient(120deg,#667eea,#764ba2,#ff6ec7,#667eea);background-size:300% 100%;box-shadow:0 6px 18px rgba(0,0,0,.3);animation:shflow 4s linear infinite;}
+#shareSheet{position:fixed;inset:0;z-index:100006;background:rgba(20,20,50,.7);display:flex;align-items:flex-end;justify-content:center;overflow:auto;}
+#shareSheet .card{width:100%;max-width:440px;background:#fff;color:#1a202c;border-radius:26px 26px 0 0;padding:20px;text-align:center;animation:shup .4s cubic-bezier(.2,.9,.3,1.15) backwards;}
+#shareSheet .logo{width:84px;height:84px;margin:0 auto 8px;border-radius:50%;object-fit:cover;display:block;animation:shring 2s infinite;}
+#shareSheet .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0;}
+#shareSheet .grid button{border:0;background:none;font-size:11px;color:#4a5568;animation:shpop .35s backwards;}
+#shareSheet .grid i{display:flex;width:50px;height:50px;margin:0 auto 4px;border-radius:50%;align-items:center;justify-content:center;font-size:22px;color:#fff;font-style:normal;}
+@keyframes shflow{to{background-position:300% 0;}} @keyframes shup{from{transform:translateY(100%);}} @keyframes shpop{from{opacity:0;transform:scale(.3);}} @keyframes shring{50%{box-shadow:0 0 0 12px rgba(102,126,234,.18);}}
+@media (prefers-reduced-motion:reduce){#shareBtn,#shareSheet *{animation:none!important}}
+</style>
+<script>
+/* Share the portal */
+(function () {
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+    var words = 'Need your phone repaired? Check in online and follow your repair here:', watching = false;
+    var open = el('button', '', '\uD83D\uDD17 Share'); open.id = 'shareBtn'; open.type = 'button'; document.body.appendChild(open);
+    function link() { var u = new URL(location.href); u.searchParams.delete('cid'); u.hash = ''; return u.toString(); }
+    open.onclick = function () {
+        var url = link(), U = encodeURIComponent(url), T = encodeURIComponent(words), both = encodeURIComponent(words + ' ' + url);
+        var wrap = el('div'); wrap.id = 'shareSheet'; var card = el('div', 'card'), logo = document.querySelector('#portalLogo img');
+        if (logo) { var i = el('img', 'logo'); i.src = logo.src; i.alt = ''; card.appendChild(i); }
+        var name = (window.workshopData || {}).workshopName || document.title;
+        card.append(el('h3', '', 'Share ' + name), el('p', '', words));
+        var grid = el('div', 'grid'), note = el('div');
+        function copy() { (navigator.clipboard ? navigator.clipboard.writeText(words + ' ' + url) : Promise.reject()).then(function () { note.textContent = 'Copied. Paste it anywhere.'; }).catch(function () { note.textContent = url; }); }
+        var go = function (h) { return function () { window.open(h, '_blank', 'noopener'); }; };
+        var list = [['WhatsApp', 'fab fa-whatsapp', '#25d366', go('https://api.whatsapp.com/send?text=' + both)],
+            ['Facebook', 'fab fa-facebook-f', '#1877f2', go('https://www.facebook.com/sharer/sharer.php?u=' + U)],
+            ['X', 'fab fa-twitter', '#111', go('https://twitter.com/intent/tweet?text=' + T + '&url=' + U)],
+            ['Telegram', 'fab fa-telegram-plane', '#229ed9', go('https://t.me/share/url?url=' + U + '&text=' + T)],
+            ['SMS', 'fas fa-sms', '#48bb78', function () { location.href = 'sms:?body=' + both; }],
+            ['Email', 'fas fa-envelope', '#ed8936', function () { location.href = 'mailto:?subject=' + encodeURIComponent(name) + '&body=' + both; }],
+            ['Copy', 'fas fa-link', '#718096', copy]];
+        if (navigator.share) list.push(['More apps', 'fas fa-share-alt', '#764ba2', function () { navigator.share({ title: name, text: words, url: url }).catch(function () {}); }]);
+        list.forEach(function (x, n) { var b = el('button'), ic = el('i', x[1]); b.type = 'button'; b.style.animationDelay = (n * 0.05) + 's'; ic.style.background = x[2]; b.append(ic, x[0]); b.onclick = x[3]; grid.appendChild(b); });
+        var close = el('button', '', 'Close'); close.type = 'button'; close.style.cssText = 'padding:11px 28px;border:0;border-radius:12px;background:#edf2f7;'; close.onclick = function () { wrap.remove(); };
+        card.append(grid, note, close); wrap.appendChild(card); wrap.onclick = function (e) { if (e.target === wrap) wrap.remove(); }; document.body.appendChild(wrap);
+    };
+    setInterval(function () {
+        if (watching || !fbDb || !workshopUid || !fbAuth.currentUser) return; watching = true;
+        fbDb.ref('workshops/' + workshopUid + '/portalContent/contact/shareText').on('value', function (s) { if (s.val()) words = s.val(); }, function () { watching = false; });
+    }, 1500);
 })();
 </script>
 </body>
