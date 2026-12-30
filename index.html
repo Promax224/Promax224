@@ -2002,6 +2002,7 @@ async function submitPreCheckin() {
         photos: window.pciPhotos.length ? window.pciPhotos.slice() : null,
         submittedFromDevice: 'portal',
         serviceType: window.pciChoice(),
+        avatar: window.pciAvatar || null,
         pickup: pickup
     };
 
@@ -2966,7 +2967,8 @@ body .pwa-btn img, body .pwa-btn .pwa-ico { width: 30px; height: 30px; border-ra
         built = true;
     }
     function build() {
-        if (built) return;
+        var cur = (document.querySelector('#portalLogo img') || {}).src || '';
+        if (built && cur === window.__iconSrc) return; window.__iconSrc = cur;
         var name = workshopName();
         var logo = document.querySelector('#portalLogo img');
         function fallback() { try { icons = makeIcons(null, name); applyInstallAssets(); } catch (e) { console.warn('[PWA] icons', e); } }
@@ -3331,5 +3333,93 @@ body:not(.portal-has-wallpaper) .portal-footer strong { color: #5a67d8; }
   @media (hover: hover) { button:hover, .btn:hover { filter: brightness(1.07); } .pp-prod:hover { box-shadow: 0 8px 22px rgba(0,0,0,.16); } }
 }
 </style>
+
+<style>
+#wiz{position:fixed;inset:0;z-index:99999;background:rgba(20,20,50,.65);display:none;overflow:auto;padding:14px;}
+#wiz .box{max-width:460px;margin:20px auto;background:#fff;color:#1a202c;border-radius:22px;padding:18px;animation:wzpop .35s cubic-bezier(.2,.9,.3,1.3) backwards;}
+#wiz .bar{height:8px;border-radius:4px;background:#e2e8f0;overflow:hidden;margin:8px 0 14px;}
+#wiz .bar i{display:block;height:100%;background:linear-gradient(90deg,#667eea,#764ba2);transition:width .4s ease;}
+#wiz .step{display:none;} #wiz .step.on{display:block;animation:wzin .35s ease backwards;}
+#wiz button.w{padding:12px 16px;border:0;border-radius:12px;background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-weight:700;margin:4px 6px 4px 0;}
+#pciHomeRow{display:flex;gap:10px;align-items:stretch;} #pciHomeRow>button{flex:1;margin:0;}
+@keyframes wzpop{from{opacity:0;transform:scale(.85) translateY(30px);}} @keyframes wzin{from{opacity:0;transform:translateX(40px);}}
+@media (prefers-reduced-motion:reduce){#wiz *{animation:none!important;transition:none!important}}
+</style>
+<script>
+/* Step by step pre check-in */
+(function () {
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+    var $ = function (i) { return document.getElementById(i); };
+    var send = $('pciSubmitBtn'), look = $('submitBtn'); if (!send || !look) return;
+    var old = send.parentNode, group = function (i) { return $(i).closest('.portal-input-group') || $(i).parentNode; };
+    var row = el('div'); row.id = 'pciHomeRow'; look.before(row); row.appendChild(look);
+    var open = el('button', 'submit-btn'); open.type = 'button'; open.innerHTML = '<i class="fas fa-clipboard-check"></i> Pre check-in'; row.appendChild(open);
+    function tidy() { Array.from(row.children).reverse().forEach(function (n) { if (n !== look && n !== open) row.after(n); }); }
+    tidy(); new MutationObserver(tidy).observe(row, { childList: true });
+    var wiz = el('div'); wiz.id = 'wiz'; var box = el('div', 'box'), head = el('h3'), bar = el('div', 'bar'), fill = el('i'); bar.appendChild(fill);
+    var titles = ['Your details', 'Your device', 'Photos of the device', 'Drop off and choice', 'Your receipt'];
+    var steps = titles.map(function () { return el('div', 'step'); });
+    var avLabel = el('div', '', 'Profile photo (optional)'), av = el('input'), avImg = el('img'); av.type = 'file'; av.accept = 'image/*'; avImg.style.cssText = 'display:none;width:64px;height:64px;border-radius:50%;object-fit:cover;';
+    av.onchange = async function () { if (!av.files[0]) return; try { window.pciAvatar = await compressPortalImage(av.files[0], 40); avImg.src = window.pciAvatar; avImg.style.display = 'block'; } catch (e) {} };
+    steps[0].append(group('pciEmail'), group('pciName'), group('pciPhone'), avLabel, av, avImg);
+    steps[1].append(group('pciBrand'), group('pciModel'), group('pciIssue'));
+    steps[2].appendChild($('pciThumbs').parentNode);
+    var choices = $('pciChoices'), spot = send.previousElementSibling;
+    steps[3].append(group('pciPreferredDate'), choices); if (spot && spot !== choices) steps[3].appendChild(spot);
+    var err = $('pciError'), nav = el('div'), back = el('button', 'w', 'Back'), next = el('button', 'w', 'Next'), close = el('button', 'w', 'Close'), at = 0;
+    back.type = next.type = close.type = 'button';
+    nav.append(back, next, send, close);
+    box.append(head, bar); steps.forEach(function (s) { box.appendChild(s); }); box.append(err, nav); wiz.appendChild(box); document.body.appendChild(wiz); old.style.display = 'none';
+    function go(n) {
+        at = n; steps.forEach(function (s, i) { s.classList.toggle('on', i === n); }); head.textContent = titles[n] + (n < 4 ? ' (' + (n + 1) + ' of 4)' : '');
+        fill.style.width = ((n + 1) * 20) + '%'; back.style.display = n > 0 && n < 4 ? '' : 'none'; next.style.display = n < 3 ? '' : 'none'; send.style.display = n === 3 ? '' : 'none'; err.style.display = 'none';
+    }
+    function problem() {
+        var v = function (i) { return $(i).value.trim(); };
+        if (at === 0 && (!v('pciName') || v('pciPhone').replace(/\D/g, '').length < 7)) return 'Enter your name and a phone number.';
+        if (at === 0 && v('pciEmail') && !/^\S+@\S+\.\S+$/.test(v('pciEmail'))) return 'Check your email address.';
+        if (at === 1 && (!v('pciBrand') || !v('pciIssue'))) return 'Choose a brand and describe the issue.';
+        if (at === 2 && !window.pciPhotos.length) return 'Add at least one photo of the device.';
+        return '';
+    }
+    next.onclick = function () { var p = problem(); if (p) { err.textContent = p; err.style.display = 'block'; return; } go(at + 1); };
+    back.onclick = function () { go(at - 1); };
+    close.onclick = function () { wiz.style.display = 'none'; };
+    open.onclick = function () { if (at === 4) go(0); else go(at); wiz.style.display = 'block'; };
+    var saved = function () { try { return JSON.parse(localStorage.getItem('pciReceipts')) || []; } catch (e) { return []; } };
+    function receipt(text) {
+        var s = steps[4]; s.textContent = '';
+        var pre = el('div', '', text); pre.style.cssText = 'white-space:pre-wrap;background:#f7fafc;border:1px dashed #a0aec0;border-radius:12px;padding:12px;margin-bottom:10px;';
+        var note = el('div'), num = function (x) { return String(x || '').replace(/[^0-9+]/g, ''); };
+        function act(t, fn) { var b = el('button', 'w', t); b.type = 'button'; b.onclick = fn; s.appendChild(b); }
+        s.appendChild(pre);
+        act('WhatsApp', function () { window.open('https://wa.me/' + num(cfg.whatsapp).replace('+', '') + '?text=' + encodeURIComponent(text), '_blank', 'noopener'); });
+        act('SMS', function () { location.href = 'sms:' + num(cfg.phone || cfg.whatsapp) + '?body=' + encodeURIComponent(text); });
+        act('Portal chat', function () {
+            var input = $('portalMessageInput');
+            if (!window.currentPortalClient || !input) { note.textContent = 'Portal chat opens once you have a Client ID. Use WhatsApp or SMS for now.'; return; }
+            input.value = text; sendPortalMessage(); note.textContent = 'Sent to portal chat.';
+        });
+        s.appendChild(note);
+    }
+    var keep = window.pciRemember;
+    window.pciRemember = function (sub) {
+        keep.apply(this, arguments);
+        var text = 'PRE CHECK-IN RECEIPT\nRef: ' + sub.id + '\nName: ' + sub.name + '\nPhone: ' + sub.phone + '\nDevice: ' + [sub.brand, sub.model].filter(Boolean).join(' ') + '\nIssue: ' + sub.issue + (sub.preferredDate ? '\nPreferred date: ' + sub.preferredDate : '') + '\nChoice: ' + sub.serviceType;
+        try { localStorage.setItem('pciReceipts', JSON.stringify([text].concat(saved()).slice(0, 5))); } catch (e) {}
+        window.pciAvatar = null; avImg.style.display = 'none'; av.value = ''; receipt(text); go(4);
+    };
+    var last = el('button', 'w', 'View my last receipt'); last.type = 'button'; last.onclick = function () { if (saved()[0]) { receipt(saved()[0]); go(4); } }; steps[0].appendChild(last);
+    var cfg = {}, got = false;
+    setInterval(function () {
+        last.style.display = saved().length ? '' : 'none';
+        if (got || !fbDb || !workshopUid || !fbAuth.currentUser) return; got = true;
+        var base = fbDb.ref('workshops/' + workshopUid + '/portalContent');
+        base.child('contact').on('value', function (s) { cfg = s.val() || {}; }, function () { got = false; });
+        base.child('preCheckinOff').on('value', function (s) { var off = s.val() === true; open.style.display = off ? 'none' : ''; if (off) wiz.style.display = 'none'; });
+    }, 1500);
+    go(0);
+})();
+</script>
 </body>
 </html>
