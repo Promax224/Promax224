@@ -3147,6 +3147,11 @@ setInterval(function () {
         mine().forEach(function (m) {
             var o = stat[m.id], d = el('div', 'border:1px solid #cbd5e0;border-radius:10px;padding:10px;margin:10px 0;white-space:pre-line;');
             d.appendChild(el('b', '', m.device + ' (' + m.id + ')'));
+            if (o && o.clientId) {
+                var idBox = el('div', 'display:flex;gap:8px;align-items:center;margin:8px 0;', 'Your Client ID: ' + o.clientId);
+                idBox.appendChild(button('Copy', function () { var me = this; (navigator.clipboard ? navigator.clipboard.writeText(o.clientId) : Promise.reject()).then(function () { me.textContent = 'Copied'; }).catch(function () { window.getSelection().selectAllChildren(idBox.firstChild.parentNode); me.textContent = 'Press and hold to copy'; }); }));
+                d.appendChild(idBox);
+            }
             if (o && o.stage) d.appendChild(el('div', 'font-weight:700;color:#2f855a;', o.stage === 'received' ? 'Your device has been received.' : 'Request received. Waiting for ' + (/pick[\s-]*up/i.test(m.type) ? 'pick up.' : 'drop off.')));
             if (!o || !o.state) d.appendChild(el('div', '', (o && o.stage ? '' : 'Waiting for the workshop.')));
             else if (o.state === 'declined') d.appendChild(el('div', '', 'Declined: ' + o.reason));
@@ -3409,6 +3414,11 @@ body:not(.portal-has-wallpaper) .portal-footer strong { color: #5a67d8; }
         try { localStorage.setItem('pciReceipts', JSON.stringify([text].concat(saved()).slice(0, 5))); } catch (e) {}
         window.pciAvatar = null; avImg.style.display = 'none'; av.value = ''; receipt(text); go(4);
     };
+    window.openPersistedReceipt = function () {
+        var text = saved()[0], sub;
+        if (!text) { try { sub = JSON.parse(localStorage.getItem(PCI_LAST_KEY)); } catch (e) {} if (sub) text = 'PRE CHECK-IN RECEIPT\nRef: ' + sub.id + '\nDevice: ' + [sub.brand, sub.model].filter(Boolean).join(' ') + '\nIssue: ' + (sub.issue || ''); }
+        if (!text) return; receipt(text); go(4); wiz.style.display = 'block';
+    };
     var last = el('button', 'w', 'View my last receipt'); last.type = 'button'; last.onclick = function () { if (saved()[0]) { receipt(saved()[0]); go(4); } }; steps[0].appendChild(last);
     var cfg = {}, got = false;
     setInterval(function () {
@@ -3419,6 +3429,77 @@ body:not(.portal-has-wallpaper) .portal-footer strong { color: #5a67d8; }
         base.child('preCheckinOff').on('value', function (s) { var off = s.val() === true; open.style.display = off ? 'none' : ''; if (off) wiz.style.display = 'none'; });
     }, 1500);
     go(0);
+})();
+</script>
+
+<style>
+#wiz .box{border-top:6px solid #764ba2;box-shadow:0 20px 60px rgba(0,0,0,.35);}
+#wiz .hero{width:78px;height:78px;margin:0 auto 8px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;color:#fff;background:linear-gradient(135deg,#667eea,#764ba2);animation:wzpulse 2s infinite,wzpop .4s backwards;}
+#wiz h3{text-align:center;}
+#wiz .step.on>*{animation:wzin .4s ease backwards;} #wiz .step.on>*:nth-child(2){animation-delay:.08s;} #wiz .step.on>*:nth-child(3){animation-delay:.16s;} #wiz .step.on>*:nth-child(n+4){animation-delay:.24s;}
+#wiz button.w{position:relative;overflow:hidden;} #wiz button.w::after{content:'';position:absolute;top:0;bottom:0;width:40%;left:-60%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);animation:wzshine 2.6s infinite;}
+#wiz input:focus,#wiz textarea:focus,#wiz select:focus{box-shadow:0 0 0 3px rgba(102,126,234,.35);}
+@keyframes wzpulse{50%{box-shadow:0 0 0 12px rgba(102,126,234,.15);}} @keyframes wzshine{to{left:130%;}}
+#bell{position:fixed;right:14px;top:14px;z-index:99998;width:46px;height:46px;border:0;border-radius:50%;background:#fff;color:#5a67d8;font-size:20px;box-shadow:0 4px 14px rgba(0,0,0,.25);}
+#bell b{position:absolute;top:-4px;right:-4px;min-width:20px;height:20px;border-radius:10px;background:#e53e3e;color:#fff;font-size:11px;line-height:20px;}
+@media (prefers-reduced-motion:reduce){#wiz *,#wiz button.w::after{animation:none!important}}
+</style>
+<script>
+/* Camera buttons, step icons, notification bell and sound */
+(function () {
+    function el(tag, css, text) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (text) e.textContent = text; return e; }
+    var box = document.querySelector('#wiz .box');
+    if (box) {
+        document.querySelectorAll('#wiz input[type=file]').forEach(function (input) {
+            var cam = el('input', 'display:none'), b = el('button', '', '\uD83D\uDCF7 Take a photo'); cam.type = 'file'; cam.accept = 'image/*'; cam.setAttribute('capture', 'environment'); b.type = 'button'; b.className = 'w';
+            b.onclick = function () { cam.click(); };
+            cam.onchange = function () { if (!cam.files[0]) return; var dt = new DataTransfer(); dt.items.add(cam.files[0]); input.files = dt.files; input.onchange(); cam.value = ''; };
+            input.after(b, cam);
+        });
+        var hero = el('div'), head = box.querySelector('h3'), icons = { 'Your details': 'fa-user', 'Your device': 'fa-mobile-alt', 'Photos of': 'fa-camera', 'Drop off': 'fa-calendar-check', 'Your receipt': 'fa-receipt' };
+        hero.className = 'hero'; box.prepend(hero);
+        var draw = function () { Object.keys(icons).forEach(function (k) { if (head.textContent.indexOf(k) === 0) hero.innerHTML = '<i class="fas ' + icons[k] + '"></i>'; }); };
+        new MutationObserver(draw).observe(head, { childList: true }); draw();
+    }
+    var TONES = { Chime: [[1047, 784, 1047], 'sine', .22], Bell: [[1568, 1568], 'triangle', .4], Beep: [[950, 950, 950], 'square', .1], Ringtone: [[784, 988, 784, 988], 'sine', .14] };
+    var ctx, sound = 'Chime', stat = {}, watched = {}, items = [], known = null, gotSound = false;
+    document.addEventListener('pointerdown', function () { var A = window.AudioContext || window.webkitAudioContext; if (A) { ctx = ctx || new A(); ctx.resume(); } }, true);
+    function play() {
+        var t = TONES[sound]; if (!t || !ctx || ctx.state !== 'running') return;
+        t[0].forEach(function (f, i) { var o = ctx.createOscillator(), v = ctx.createGain(), at = ctx.currentTime + i * t[2]; o.type = t[1]; o.frequency.value = f; v.gain.setValueAtTime(.2, at); v.gain.exponentialRampToValueAtTime(.001, at + t[2] * .95); o.connect(v); v.connect(ctx.destination); o.start(at); o.stop(at + t[2]); });
+    }
+    var bell = el('button'); bell.id = 'bell'; bell.type = 'button'; bell.setAttribute('aria-label', 'Notifications'); bell.innerHTML = '\uD83D\uDD14<b></b>'; bell.style.display = 'none'; document.body.appendChild(bell);
+    var seen = function () { try { return JSON.parse(localStorage.getItem('ppSeen')) || []; } catch (e) { return []; } };
+    bell.onclick = function () {
+        var w = el('div', 'position:fixed;inset:0;z-index:100004;background:rgba(0,0,0,.6);padding:16px;overflow:auto;'), x = el('div', 'max-width:400px;margin:50px auto;padding:16px;border-radius:16px;background:#fff;color:#1a202c;');
+        x.appendChild(el('h3', '', 'Notifications'));
+        items.slice().reverse().forEach(function (n) { x.appendChild(el('div', 'padding:10px 0;border-top:1px solid #e2e8f0;', n.text)); });
+        var close = el('button', 'padding:10px 16px;', 'Close'); close.onclick = function () { w.remove(); }; x.appendChild(close); w.appendChild(x); document.body.appendChild(w);
+        try { localStorage.setItem('ppSeen', JSON.stringify(items.map(function (n) { return n.key; }).concat(seen()).slice(0, 200))); } catch (e) {}
+    };
+    function collect() {
+        var out = [];
+        Object.keys(stat).forEach(function (id) { var o = stat[id]; if (!o) return; var t = o.clientId ? 'Device registered. Your Client ID is ready under My requests.' : o.state === 'declined' ? 'Your request was declined. See My requests.' : o.state === 'offer' && !o.reply && !o.counter ? 'New price offer: ' + o.price : o.state === 'approved' ? 'Price agreed: ' + o.price : o.stage === 'received' ? 'Your device has been received.' : o.stage === 'confirmed' ? 'Your request was confirmed.' : ''; if (t) out.push({ key: id + '|' + t, text: t }); });
+        (portalThreadMessages || []).forEach(function (m) { if (m.senderType !== 'portal') out.push({ key: 'm' + (m.id || m.timestamp), text: 'New message from the workshop' }); });
+        var c = window.currentPortalClient;
+        if (c && c.quote && !c.quote.reply) out.push({ key: c.quote.id, text: 'Please approve a new price: ' + c.quote.amount });
+        if (c && c.status) out.push({ key: c.id + '|' + c.status, text: 'Repair status: ' + c.status });
+        return out;
+    }
+    setInterval(function () {
+        if (fbDb && workshopUid && fbAuth.currentUser) {
+            var at = function (p) { return fbDb.ref('workshops/' + workshopUid + '/' + p); };
+            if (!gotSound) { gotSound = true; at('portalContent/contact/sound').on('value', function (s) { sound = s.val() || 'Chime'; }, function () { gotSound = false; }); }
+            var mine = []; try { mine = JSON.parse(localStorage.getItem('pciMine')) || []; } catch (e) {}
+            mine.forEach(function (m) { if (watched[m.id]) return; watched[m.id] = true; at('preStatus/' + m.id).on('value', function (s) { stat[m.id] = s.val(); }, function () { watched[m.id] = false; }); });
+        }
+        items = collect();
+        var done = seen(), fresh = items.filter(function (n) { return done.indexOf(n.key) < 0; });
+        if (known && fresh.some(function (n) { return !known.has(n.key); })) play();
+        known = new Set(fresh.map(function (n) { return n.key; }));
+        bell.style.display = items.length ? '' : 'none';
+        var b = bell.querySelector('b'); b.textContent = fresh.length || ''; b.style.display = fresh.length ? '' : 'none';
+    }, 2000);
 })();
 </script>
 </body>
