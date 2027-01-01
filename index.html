@@ -672,6 +672,13 @@
                 Your Client ID is on the receipt you received at the workshop
             </p>
         </div>
+        <div class="portal-input-group">
+            <label><i class="fas fa-phone"></i> Phone Number Used at Drop-off</label>
+            <input type="tel" id="clientPhoneConfirm" placeholder="e.g. 0712345678" maxlength="20" autocomplete="off" inputmode="tel" enterkeyhint="search">
+            <p style="font-size: 11px; color: #a0aec0; margin-top: 8px; text-align: center;">
+                This confirms the repair belongs to you
+            </p>
+        </div>
         <button class="submit-btn" id="submitBtn" onclick="lookupClient()">
             <i class="fas fa-search"></i> Check My Repair Status
         </button>
@@ -893,9 +900,19 @@ function connectToFirebase(config) {
             .then(function() {
                 workshopUid = (fbAuth.currentUser && fbAuth.currentUser.uid) || config.i;
                 if (!workshopUid) throw new Error('Authentication failed');
-                return fbDb.ref('workshops/' + workshopUid + '/settings').once('value');
+                return Promise.all([
+                    fbDb.ref('workshops/' + workshopUid + '/settings').once('value'),
+                    fbDb.ref('workshops/' + workshopUid + '/accountStatus').once('value').catch(function () { return { val: function () { return null; } }; }),
+                    fbDb.ref('workshops/' + workshopUid + '/featureFlags/portal').once('value').catch(function () { return { val: function () { return true; } }; })
+                ]);
             })
-            .then(function(snapshot) {
+            .then(function(results) {
+                var snapshot = results[0], accStatus = results[1].val(), portalFlag = results[2].val();
+                if (accStatus === 'blocked' || accStatus === 'archived' || portalFlag === false) {
+                    document.getElementById('connectingState').style.display = 'none';
+                    showConnectionError(accStatus === 'archived' ? 'This workshop is no longer active. Please contact them directly.' : 'This workshop\'s online portal is currently unavailable. Please contact them directly.');
+                    return;
+                }
                 var ws = snapshot.val() || {};
                 workshopData = ws;
                 if (ws.currencyCode) window.__portalCurrency = ws.currencyCode;
@@ -929,7 +946,10 @@ function connectToFirebase(config) {
 
                 if (portalAutoClientId) {
                     document.getElementById('clientIdInput').value = portalAutoClientId;
-                    lookupClient(portalAutoClientId);
+                    showLookupFormWithBanner();
+                    var pc = document.getElementById('clientPhoneConfirm');
+                    if (pc) { pc.focus(); }
+                    showError('Please also enter the phone number used at drop-off to continue.');
                 } else {
                     showLookupFormWithBanner();
                 }
@@ -1492,13 +1512,17 @@ function lookupClient(prefilledId) {
     var input = document.getElementById('clientIdInput');
     var clientId = (prefilledId || input.value).trim().toUpperCase();
     if (!clientId || clientId.length < 3) { showError('Please enter a valid Client ID (from your receipt)'); return; }
+    var phoneInput = document.getElementById('clientPhoneConfirm');
+    var phoneRaw = phoneInput ? phoneInput.value.replace(/\D/g, '') : '';
+    if (phoneRaw.length < 9) { showError('Please enter the full phone number used at drop-off'); return; }
+    var phoneConfirm = phoneRaw.slice(-9);
     document.getElementById('lookupForm').style.display = 'none';
     document.getElementById('loadingState').style.display = 'block';
     document.getElementById('resultsSection').style.display = 'none';
 
     if (portalMode === 'code') {
         var sessionUid = fbAuth && fbAuth.currentUser && fbAuth.currentUser.uid;
-        var notFoundMsg = 'No repair found with ID: ' + clientId + '. Please check the ID on your receipt.';
+        var notFoundMsg = 'No repair found with that ID and phone number. Please check both against your receipt.';
         // Allow common ID formats (letters, numbers, hyphen). Still require 3+ chars.
         if (!sessionUid || !/^[A-Za-z0-9_-]{3,32}$/.test(clientId)) {
             document.getElementById('loadingState').style.display = 'none';
@@ -1506,7 +1530,7 @@ function lookupClient(prefilledId) {
             showError(notFoundMsg); return;
         }
         var lookupStage = 'claim';
-        fbDb.ref('workshops/' + workshopUid + '/portalSessions/' + sessionUid + '/clientId').set(clientId)
+        fbDb.ref('workshops/' + workshopUid + '/portalSessions/' + sessionUid).update({ phone: phoneConfirm, clientId: clientId })
             .then(function() { lookupStage = 'read'; return readClientForPortal(clientId); })
             .then(function(snapshot) {
                 var client = snapshot.val();
